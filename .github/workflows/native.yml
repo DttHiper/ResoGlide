@@ -1,0 +1,137 @@
+name: ResoGlide native media checks
+on:
+  push:
+    paths:
+      - '.github/workflows/native.yml'
+      - 'assets/brand/**'
+      - 'licenses/**'
+      - 'scripts/license_audit.py'
+      - 'scripts/prepare_payload.py'
+      - 'scripts/test_license_audit.py'
+      - 'src/**'
+      - 'src-tauri/**'
+      - 'ui/**'
+      - 'tests/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tsconfig.json'
+      - 'index.html'
+      - 'vite.config.*'
+      - '.cargo/**'
+      - 'rust-toolchain*'
+  pull_request:
+    paths:
+      - '.github/workflows/native.yml'
+      - 'assets/brand/**'
+      - 'licenses/**'
+      - 'scripts/license_audit.py'
+      - 'scripts/prepare_payload.py'
+      - 'scripts/test_license_audit.py'
+      - 'src/**'
+      - 'src-tauri/**'
+      - 'ui/**'
+      - 'tests/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tsconfig.json'
+      - 'index.html'
+      - 'vite.config.*'
+      - '.cargo/**'
+      - 'rust-toolchain*'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            archive: onnxruntime-osx-arm64-1.23.2.tgz
+            sha: b4d513ab2b26f088c66891dbbc1408166708773d7cc4163de7bdca0e9bbb7856
+            library: libonnxruntime.1.23.2.dylib
+          - os: ubuntu-24.04
+            archive: onnxruntime-linux-x64-1.23.2.tgz
+            sha: 1fa4dcaef22f6f7d5cd81b28c2800414350c10116f5fdd46a2160082551c5f9b
+            library: libonnxruntime.so.1.23.2
+          - os: windows-2025
+            archive: onnxruntime-win-x64-1.23.2.zip
+            sha: 0b38df9af21834e41e73d602d90db5cb06dbd1ca618948b8f1d66d607ac9f3cd
+            library: onnxruntime.dll
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26.13.1
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libxdo-dev
+      - run: rustup toolchain install 1.100.0 --profile minimal --component rustfmt,clippy
+      - run: rustup override set 1.100.0
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          # Older target caches also contain downloaded models and staged runtimes.
+          prefix-key: resoglide-rust-build-v1
+      - run: npm ci
+      - run: npm run typecheck && npm run lint && npm test && npm run build
+      - name: Fetch and verify ONNX Runtime and Real-ESRGAN model checksums
+        shell: bash
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          fixtures=$(mktemp -d ./resoglide.XXXXXXXX)
+          mkdir "$fixtures/native"
+          cd "$fixtures/native"
+          archive=${{ matrix.archive }}
+          curl -fsSL "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/$archive" -o "$archive"
+          curl -fsSL 'https://huggingface.co/skillsafe-ai/realesrgan-x4plus-anime-6b/resolve/c001be50fae1c7a2bae8b2b4dec5e6fcbdbcca96/model.onnx' -o model.onnx
+          curl -fsSL 'https://huggingface.co/skillsafe-ai/realesrgan-x2plus/resolve/8166b63ed4baafea3c2867a01050c6af919527d7/model.onnx' -o 2model.onnx
+          curl -fsSL 'https://huggingface.co/skillsafe-ai/realesrgan-x4plus/resolve/107475e49b7d46412cc966481efccc3500955801/model.onnx' -o 4model.onnx
+          export PAYLOAD_TARGET="$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')"
+          python_bin=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then python_bin=python; fi
+          "$python_bin" "$GITHUB_WORKSPACE/scripts/prepare_payload.py" "$PAYLOAD_TARGET" "$archive" --base ../payload
+          node --input-type=module <<'JS'
+          import {createHash} from "node:crypto"
+          import {readFileSync,appendFileSync} from "node:fs"
+          import {resolve} from "node:path"
+          const archive="${{ matrix.archive }}"
+          for(const [file,hash] of [["2model.onnx","7eb5e9eb507df603c0c04b49b23c86a362e0a01575bfbbac891d970f9c331888"],["4model.onnx","4851ec156207d271f5328605d0582eeb851e656227da8aca093ced9e60789291"],[archive,"${{ matrix.sha }}"],["model.onnx","9a029dae374b2cd4c3eb2dbbed857e22e6d785687c767aa12828e7356b9fb378"]]){
+            if(createHash("sha256").update(readFileSync(file)).digest("hex")!==hash) throw Error(file)
+          }
+          const dir=resolve("../payload",process.env.PAYLOAD_TARGET,"inference")
+          appendFileSync(process.env.GITHUB_ENV,"RESOGLIDE_TEST_ROOT="+resolve("..")+"\n")
+          appendFileSync(process.env.GITHUB_ENV,"RESOGLIDE_PHOTOS="+resolve(".")+"\nRESOGLIDE_MODEL="+resolve("model.onnx")+"\nORT_DYLIB_PATH="+resolve(dir,"lib","${{ matrix.library }}")+"\n")
+          JS
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --release --locked --all-targets -- -D warnings
+      - name: Audit dependency licenses and redistribution safeguards
+        shell: bash
+        run: |
+          set -eu
+          host="$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')"
+          python_bin=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then python_bin=python; fi
+          "$python_bin" -B scripts/test_license_audit.py
+          "$python_bin" -B scripts/license_audit.py check --target "$host"
+      - run: cargo test --workspace --release --locked -- --include-ignored
+      - name: Check packaged discovery offline without developer overrides
+        shell: bash
+        run: |
+          unset RESOGLIDE_MODEL RESOGLIDE_PHOTOS ORT_DYLIB_PATH RESOGLIDE_FFMPEG_PATH RESOGLIDE_FFPROBE_PATH
+          cargo test -p resoglide --release --locked --offline --features packaged payload:: -- --include-ignored
+      - run: cargo build --workspace --release --locked
+      - if: runner.os == 'macOS'
+        run: |
+          target/release/resoglide-core fixture target/input.png
+          target/release/resoglide-core coreml "$RESOGLIDE_MODEL" target/input.png target/output.png

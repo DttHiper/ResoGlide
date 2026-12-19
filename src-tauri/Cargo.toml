@@ -1,0 +1,34 @@
+[package]
+name = "resoglide"
+version = "1.0.0"
+edition = "2024"
+license-file = "../LICENSE"
+publish = false
+
+[build-dependencies]
+tauri-build = "=2.8.0"
+
+[dependencies]
+resoglide-core = { path = ".." }
+tauri = { version = "=2.13.0", features = ["custom-protocol"] }
+tauri-plugin-dialog = "=2.9.0"
+tauri-plugin-updater = { version = "=2.14.1", default-features = false, features = ["native-tls", "system-proxy"] }
+flate2 = "=1.1.11"
+base64 = "0.23"
+semver = "1"
+serde_json = "1"
+serde = {version="1", features=["derive"]}
+sha2 = "=0.10.9"
+url = "2"
+
+reqwest = { version = "=0.13.5", default-features = false, features = ["blocking","native-tls"] }
+tempfile = "=3.27.0"
+
+[dev-dependencies]
+ed25519-compact = { version = "=2.6.1", default-features = false, features = ["random", "std"] }
+tauri = { version = "=2.13.0", features = ["test"] }
+
+[features]
+packaged = []
+host-runtime = ["packaged"]
+private-media = ["packaged", "resoglide-core/private-media"]

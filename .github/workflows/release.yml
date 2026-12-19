@@ -1,0 +1,151 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (e.g. v1.0.0)
+        required: true
+        default: v1.0.0
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26.13.1
+
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libxdo-dev rpm libarchive-tools
+
+      - run: rustup toolchain install 1.100.0 --profile minimal
+      - run: rustup override set 1.100.0
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: resoglide-release-v1
+
+      - run: npm ci
+      - run: cargo fetch --locked
+
+      - name: Package and sign native release
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        run: |
+          set -euo pipefail
+          host=$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')
+          url=$(node -p "require('./src-tauri/payload.json')['$host'].source")
+          mkdir -p target release-out
+          curl --proto '=https' --proto-redir '=https' -fsSL "$url" -o target/ort.archive
+          py=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then py=python; fi
+          "$py" -B scripts/test_license_audit.py
+          "$py" -B scripts/test_release.py
+          "$py" -B scripts/package_release.py build target/ort.archive --out release-out --require-signature
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: release-out/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate updater manifest and release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            TAG="${{ inputs.tag }}"
+          fi
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+
+          python3 -B scripts/package_release.py manifest \
+            --meta-dir release-assets \
+            --tag "$TAG" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --out release-assets/latest.json
+
+          sed 's/^          //' > release-notes.md <<EOF
+          ## ResoGlide ${TAG}
+
+          ### Highlights
+
+          - **Offline AI Upscaling:** Local FP32 ONNX upscaling with three verified Real-ESRGAN models (\`x4plus Anime 6B\`, \`x2plus\`, \`x4plus\`) for still images, GIFs, animated WebP, and videos.
+          - **AI Frame Interpolation:** Optical-flow video frame interpolation powered by **RIFE v4.25 Lite** (up to 120 FPS, CFR and VFR) with automatic classic CPU motion fallback.
+          - **Hardware Acceleration:** Unified \`Automatic\`, \`GPU + CPU\`, and \`CPU only\` modes across Apple Silicon Core ML, NVIDIA TensorRT/CUDA, Windows DirectML, Linux AMD MIGraphX, and Intel OpenVINO GPU.
+          - **Video Workspace & Recovery:** Shell-free external FFmpeg 6+ streaming pipeline with lossless checkpointing, crash recovery, audio preservation, and rational A/V sync.
+          - **Batch Queue & Local History:** Sequential processing for up to 100 files with persistent queue recovery, split-slider comparison, and local-only history.
+          - **Verified Updates & Privacy:** Zero accounts, telemetry, or cloud inference; Minisign-verified Tauri v2 updates and SHA-256 verified in-app model downloads or offline import.
+
+          ### Downloads
+
+          - **macOS (Apple Silicon):** \`ResoGlide-macOS-arm64.dmg\` — Open the disk image and drag \`ResoGlide.app\` to \`Applications\`.
+          - **Windows (x64):** \`ResoGlide-Windows-x64-setup.exe\` — Run the installer to install ResoGlide.
+          - **Linux (x64 · Debian/Ubuntu):** \`ResoGlide-Linux-x64.deb\` — Install with \`sudo apt install ./ResoGlide-Linux-x64.deb\`.
+          - **Linux (x64 · Fedora/RHEL):** \`ResoGlide-Linux-x64.rpm\` — Install with \`sudo dnf install ./ResoGlide-Linux-x64.rpm\`.
+          EOF
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ASSETS=(
+            release-assets/ResoGlide-macOS-arm64.dmg
+            release-assets/ResoGlide-Windows-x64-setup.exe
+            release-assets/ResoGlide-Linux-x64.deb
+            release-assets/ResoGlide-Linux-x64.rpm
+            release-assets/ResoGlide.app.tar.gz
+            release-assets/latest.json
+          )
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "${ASSETS[@]}" --clobber
+            gh release edit "$RELEASE_TAG" --title "ResoGlide $RELEASE_TAG" --notes-file release-notes.md --latest
+          else
+            gh release create "$RELEASE_TAG" "${ASSETS[@]}" \
+              --title "ResoGlide $RELEASE_TAG" \
+              --notes-file release-notes.md \
+              --latest
+          fi

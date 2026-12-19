@@ -1,0 +1,267 @@
+.batch-list {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
+	background: var(--bg);
+	container-type: inline-size;
+}
+.batch-list .empty {
+	margin: auto;
+}
+.batch-list .empty > svg {
+	color: var(--accent);
+	width: 48px;
+	height: 48px;
+}
+.batch-bar,
+.job,
+.job-buttons,
+.destination button,
+.compact-option {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.batch-bar {
+	padding-right: 16px;
+	flex: none;
+}
+.batch-bar small {
+	font-weight: 400;
+}
+.batch-list ol {
+	list-style: none;
+	overflow: auto;
+	overscroll-behavior: contain;
+	margin: 0;
+	padding: 0 20px 16px;
+}
+.batch-list li {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) 128px 144px;
+	align-items: center;
+	gap: 4px 12px;
+	background: var(--panel);
+	padding: 12px;
+	margin: 0;
+	border: 1px solid var(--line);
+}
+.batch-list li + li {
+	margin-top: -1px;
+}
+.batch-list li:first-child {
+	border-radius: 12px 12px 0 0;
+}
+.batch-list li:last-child {
+	border-bottom-left-radius: 12px;
+	border-bottom-right-radius: 12px;
+}
+.batch-list .chosen-job,
+.batch-list [data-state="processing"] {
+	box-shadow: inset 3px 0 var(--accent);
+	background: color-mix(in srgb, var(--tint) 55%, var(--panel));
+}
+.job {
+	padding: 4px;
+	gap: 12px;
+	text-align: left;
+	min-width: 0;
+	justify-content: flex-start;
+}
+.job:disabled {
+	opacity: 1;
+}
+.thumb {
+	width: 60px;
+	height: 60px;
+	flex: none;
+	display: grid;
+	place-items: center;
+	overflow: hidden;
+	border-radius: 6px;
+	background: var(--bg);
+}
+.thumb img {
+	object-fit: contain;
+	width: 60px;
+	height: 60px;
+}
+.job-name,
+.destination button,
+.batch-foot .push {
+	min-width: 0;
+}
+.job-name b,
+.job-note,
+.batch-foot .push,
+.destination span {
+	display: block;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.job-name small,
+.job-status small {
+	font-size: 12px;
+	margin-top: 2px;
+}
+.job-status {
+	font-size: 13px;
+}
+.batch-list .job-status svg {
+	vertical-align: middle;
+	margin-right: 4px;
+	color: var(--accent);
+}
+.job-status progress {
+	display: block;
+	width: 100%;
+	height: 8px;
+}
+.job-buttons {
+	gap: 0;
+	justify-content: flex-end;
+}
+.job-buttons button {
+	width: 36px;
+	padding: 0;
+	color: var(--sub);
+}
+.job-buttons button:where(:disabled) {
+	opacity: 0.32;
+}
+.job-note {
+	grid-column: 1 / -1;
+	user-select: text;
+	font-size: 12px;
+	padding-left: 4px;
+}
+.warning {
+	border-left: 3px solid #e77845;
+	white-space: normal;
+	color: var(--ink);
+	padding-left: 8px;
+}
+.batch-settings label,
+.batch-settings .scale {
+	margin-top: 16px;
+}
+.batch-settings .scope {
+	overflow-wrap: anywhere;
+	background: var(--bg);
+	padding: 12px;
+	border-radius: 8px;
+}
+.scope button,
+.manage-batch {
+	padding: 0 4px;
+	font-size: 13px;
+	color: var(--accent);
+}
+.batch-settings .scale {
+	margin-top: 4px;
+}
+.compact-option {
+	font-size: 13px;
+	align-items: flex-start;
+	cursor: pointer;
+}
+.compact-option input {
+	accent-color: var(--accent);
+	flex: none;
+}
+.destination {
+	padding: 12px 20px 0;
+	border-top: 1px solid var(--line);
+}
+.destination button {
+	width: 100%;
+	justify-content: start;
+	border-color: var(--line);
+	padding: 0 12px;
+}
+.destination small {
+	font-size: 12px;
+	margin-top: 6px;
+}
+.batch-foot .push {
+	max-width: 40%;
+	text-align: right;
+}
+.batch-foot p {
+	width: 100%;
+	overflow: auto;
+	max-height: 52px;
+	overflow-wrap: anywhere;
+}
+.drawer-close {
+	display: none;
+}
+@container (max-width: 670px) {
+	.batch-list li {
+		grid-template-columns: minmax(0, 1fr) 144px;
+		gap: 8px;
+	}
+	.job {
+		grid-column: 1 / -1;
+	}
+	.job-status {
+		padding-left: 4px;
+	}
+	.batch-list ol {
+		padding: 0 12px 12px;
+	}
+}
+@media (max-width: 840px) {
+	.batch-list {
+		grid-area: 2 / 1;
+	}
+	.drawer-close {
+		display: flex;
+	}
+	.batch-settings h2 {
+		padding: 8px 16px;
+	}
+	.destination {
+		padding: 8px 16px;
+	}
+	.batch-foot .push {
+		display: none;
+	}
+}
+@media (max-width: 530px) {
+	header strong {
+		display: none;
+	}
+	main header {
+		gap: 2px;
+		padding: 0 8px;
+	}
+	header button {
+		padding: 0 5px;
+	}
+	.batch-foot {
+		font-size: 12px;
+	}
+}
+.queue-notice {
+	margin: 0 20px 12px;
+	font-size: 13px;
+	line-height: 1.45;
+	color: var(--sub);
+}
+.queue-notice button {
+	display: block;
+	margin-top: 8px;
+	color: var(--accent);
+	border-color: var(--line);
+	white-space: normal;
+	height: auto;
+	min-height: 36px;
+}
+@container (max-width: 670px) {
+	.queue-notice {
+		margin-inline: 12px;
+	}
+}

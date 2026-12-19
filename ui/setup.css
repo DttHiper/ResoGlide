@@ -1,0 +1,49 @@
+.library.setup {
+	width: min(540px, calc(100vw - 32px));
+}
+.setup section {
+	padding: 16px 0;
+	display: grid;
+	gap: 8px;
+	justify-items: start;
+}
+.setup section + section {
+	border-top: 1px solid var(--line);
+}
+.setup .update-line {
+	width: 100%;
+}
+.setup strong {
+	font-size: 13px;
+	letter-spacing: normal;
+}
+.setup strong,
+.setup summary {
+	color: var(--accent);
+	font-weight: 500;
+}
+.setup p {
+	margin: 0;
+	color: var(--sub);
+	line-height: 1.5;
+	font-size: 13px;
+}
+.setup details p {
+	margin: 8px 0;
+}
+.setup summary {
+	cursor: pointer;
+}
+.setup .model-actions {
+	flex-wrap: wrap;
+}
+.setup button:not(.library-title button) {
+	border-color: var(--line);
+}
+.setup .model-credit {
+	padding: 12px 20px;
+}
+.setup .model-credit .push {
+	background: var(--accent);
+	color: var(--on);
+}

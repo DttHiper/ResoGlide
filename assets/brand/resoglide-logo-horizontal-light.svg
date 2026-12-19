@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 810 256" role="img" aria-label="ResoGlide logo (light background)">
+  <title>ResoGlide logo (light background)</title>
+  <defs>
+    <linearGradient id="rg-tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#14233A" />
+      <stop offset="100%" stop-color="#09111E" />
+    </linearGradient>
+    <linearGradient id="rg-arch" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#0284C7" />
+    </linearGradient>
+    <linearGradient id="rg-glide" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#7DD3FC" />
+      <stop offset="100%" stop-color="#2DD4BF" />
+    </linearGradient>
+  </defs>
+  <g transform="translate(24 48) scale(0.625)">
+    <rect x="8" y="8" width="240" height="240" rx="52" fill="url(#rg-tile)" />
+    <g transform="translate(132 128) scale(0.80) translate(-128 -128)">
+      <path fill="url(#rg-arch)" d="M 46 50 A 14 14 0 0 1 60 36 L 144 36 A 56 56 0 0 1 144 148 L 112 148 A 8 8 0 0 1 104 140 L 104 120 A 8 8 0 0 1 112 112 L 144 112 A 20 20 0 0 0 144 72 L 82 72 L 82 116 L 46 152 Z" />
+      <path fill="#0284C7" d="M 46 178 L 82 142 L 82 208 A 12 12 0 0 1 70 220 L 58 220 A 12 12 0 0 1 46 208 Z" />
+      <path fill="url(#rg-glide)" d="M 110 165 L 149 165 Q 155 165 159 169 L 206 216 Q 210 220 204 220 L 165 220 Q 159 220 155 216 L 108 169 Q 104 165 110 165 Z" />
+    </g>
+  </g>
+  <g transform="translate(212 48)">
+    <path fill="#0F172A" fill-rule="evenodd" d="M 0.0 30 L 36.0 30 A 31 31 0 0 1 36.0 92 L 15.0 92 L 15.0 130 L 0.0 130 Z M 15.0 45 L 15.0 77 L 36.0 77 A 16 16 0 0 0 36.0 45 Z M 30.0 92 L 47.0 92 L 68.9 130 L 51.9 130 Z M 139.7 99.0 L 90.4 99.0 A 18 24 0 0 0 122.2 108.8 L 133.2 117.4 A 32 38 0 1 1 139.7 99.0 Z M 90.8 87.0 L 125.2 87.0 A 18 24 0 0 0 90.8 87.0 Z M 196.0 72 C 194.0 61 185.0 56 172.0 56 C 158.0 56 149.0 64 149.0 76 C 149.0 88 158.0 94 171.0 97 L 178.0 99 C 185.0 101 187.0 104 187.0 109 C 187.0 116 181.0 120 172.0 120 C 163.0 120 158.0 116 156.0 109 L 147.0 112 C 149.0 124 159.0 132 173.0 132 C 189.0 132 199.0 123 199.0 109 C 199.0 96 191.0 90 177.0 87 L 170.0 85 C 163.0 83 161.0 80 161.0 75 C 161.0 70 166.0 67 173.0 67 C 180.0 67 184.0 70 186.0 76 Z M 239.0 56 A 33 38 0 1 1 239.0 132 A 33 38 0 1 1 239.0 56 Z M 239.0 70 A 19 24 0 1 0 239.0 118 A 19 24 0 1 0 239.0 70 Z" />
+    <path fill="#0369A1" fill-rule="evenodd" d="M 362.1 48.0 A 42 52 0 1 0 370.9 77.0 L 333.0 77.0 L 333.0 91.0 L 354.8 91.0 A 27 37 0 1 1 350.3 57.2 Z M 382.0 26 L 396.0 26 L 396.0 130 L 382.0 130 Z M 406.0 58 L 420.0 58 L 420.0 130 L 406.0 130 Z M 413.0 28 A 8.5 8.5 0 1 1 413.0 45 A 8.5 8.5 0 1 1 413.0 28 Z M 480.0 26 L 494.0 26 L 494.0 130 L 480.0 130 L 480.0 126.6 A 33 38 0 1 1 480.0 61.4 Z M 462.0 70 A 18 24 0 1 0 462.0 118 A 18 24 0 1 0 462.0 70 Z M 565.7 99.0 L 516.4 99.0 A 18 24 0 0 0 548.2 108.8 L 559.2 117.4 A 32 38 0 1 1 565.7 99.0 Z M 516.8 87.0 L 551.2 87.0 A 18 24 0 0 0 516.8 87.0 Z" />
+  </g>
+</svg>

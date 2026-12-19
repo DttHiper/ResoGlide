@@ -1,0 +1,36 @@
+ResoGlide Source-Available License (All Rights Reserved)
+
+Copyright (c) 2026 Doruk Tamer Tuncalı. All rights reserved.
+
+1. Source Code Visibility
+   The source code of ResoGlide is made publicly viewable for transparency,
+   security review, and educational inspection only.
+
+2. Free End-User Application Use
+   Official binary releases of ResoGlide distributed by the copyright holder
+   are provided free of charge for end-user use, subject to these terms.
+
+3. Restrictions (No License to Use or Redistribute Source Code)
+   Except where explicitly permitted by applicable mandatory law or prior
+   written permission from the copyright holder, you may NOT:
+   - copy, reproduce, modify, adapt, translate, or create derivative works
+     from the ResoGlide source code;
+   - compile, package, publish, sublicense, sell, rent, or redistribute the
+     source code or modified builds of ResoGlide;
+   - incorporate any portion of the ResoGlide source code into another
+     software project, product, library, or service.
+
+4. Third-Party Components and AI Models
+   ResoGlide uses third-party open-source libraries, runtimes, and optional
+   separately obtained AI models, each of which remains governed by its own
+   respective license. See docs/NOTICES.md and THIRD-PARTY-NOTICES.txt for
+   full attribution and license texts.
+
+5. Disclaimer of Warranty and Limitation of Liability
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL
+   THE COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY,
+   WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF
+   OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+   SOFTWARE.

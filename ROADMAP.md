@@ -1,0 +1,15 @@
+# Roadmap
+
+Official targets are **macOS Apple Silicon (arm64)**, **Windows x64**, and **Linux x64**.
+
+## v1.0.0
+
+- **Core image & animation engine:** Tiled FP32 ONNX inference, interactive split-slider workspace, GIF/animated WebP synchronized playback, model manager (SHA-256 verified downloads & offline import), sequential batch queue with persistent recovery, local history, noise reduction, custom output dimensions/encoding, and unified hardware acceleration (`Automatic`, `GPU + CPU`, `CPU only`) across Core ML, NVIDIA TensorRT/CUDA, Windows DirectML, Linux AMD MIGraphX, and Intel OpenVINO GPU.
+- **Video workspace & AI interpolation:** Shell-free external FFmpeg/ffprobe 6+ streaming pipeline for MP4, MOV, and WebM; 2×/4× AI video upscaling; optical-flow AI frame interpolation (**RIFE v4.25 Lite**, up to 120 FPS, CFR and VFR) with classic CPU motion-compensated fallback; audio preservation, rational A/V sync, lossless FFV1/Raw NUT checkpointing and crash recovery; and optional hardware video codecs with automatic software fallback.
+- **Packaging, licensing & signed updates:** Native Tauri v2 updater with Minisign signature verification and maintenance gating against GitHub Releases `latest.json`, guided external FFmpeg setup, three Real-ESRGAN FP32 ONNX upscaling models (`x4plus Anime 6B`, `x2plus`, `x4plus`) plus **RIFE v4.25 Lite** (`rife_v4.25_lite.onnx`) with in-app download and offline import, automated SPDX license auditing (`licenses/policy.json`, per-target `THIRD-PARTY-NOTICES.txt`, `MPL-SOURCES.zip`), and automated GitHub Releases packaging (`.dmg`, Windows NSIS `*-setup.exe`, Linux `.deb` and `.rpm`).
+
+## Post-1.0
+
+- Additional physical GPU/codec benchmarks and QA across Windows x64 and Linux x64 hardware configurations.
+- Optional platform code signing and notarization (Apple Developer ID / Windows Authenticode) when available.
+- Keep FFmpeg/ffprobe external and user-installed, keep model weights out of installers, and preserve all third-party notices and license compliance checks.

@@ -1,0 +1,103 @@
+.updates {
+	position: fixed;
+	z-index: 30;
+	inset: 52px 12px auto auto;
+	width: min(400px, calc(100% - 24px));
+	max-height: calc(100dvh - 64px);
+	overflow: auto;
+	overscroll-behavior: contain;
+	padding: 12px 20px 20px;
+	background: var(--panel);
+	color: var(--ink);
+	border: 1px solid var(--line);
+	border-radius: 16px;
+	box-shadow: 0 8px 32px #0002;
+	overflow-wrap: anywhere;
+}
+.updates:not([hidden]) {
+	display: grid;
+	gap: 12px;
+}
+header button[aria-expanded="true"] {
+	color: var(--accent);
+	background: var(--tint);
+}
+.update-line,
+.updates label,
+.update-actions {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+.update-line {
+	justify-content: space-between;
+}
+.update-line:first-child {
+	padding-bottom: 8px;
+	border-bottom: 1px solid var(--line);
+}
+.update-line button {
+	margin-right: -8px;
+}
+.updates label {
+	margin: 0;
+	font-weight: 400;
+	cursor: pointer;
+	flex-wrap: nowrap;
+}
+.updates input {
+	accent-color: var(--accent);
+	width: 16px;
+	height: 16px;
+	margin: 0;
+}
+.update-date,
+.updates p,
+.updates [role="status"] {
+	color: var(--sub);
+	font-size: 13px;
+	line-height: 1.5;
+}
+.update-date {
+	margin-top: -8px;
+}
+.updates [role="status"]:empty {
+	display: none;
+}
+.updates details {
+	min-width: 0;
+}
+.updates summary {
+	color: var(--accent);
+	font-weight: 500;
+}
+.updates details p {
+	white-space: pre-wrap;
+	user-select: text;
+	padding-top: 8px;
+}
+.updates progress {
+	width: 100%;
+}
+.update-actions {
+	justify-content: flex-end;
+}
+.update-actions button {
+	border-color: var(--line);
+	min-height: 36px;
+	height: auto;
+	padding: 8px 12px;
+	width: auto;
+}
+.update-actions .action {
+	border-color: transparent;
+}
+@media (max-width: 640px) {
+	header > button {
+		padding: 0 6px;
+	}
+	header strong {
+		display: none;
+	}
+}

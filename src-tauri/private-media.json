@@ -1,0 +1,214 @@
+{
+  "aarch64-apple-darwin": {
+    "files": {
+      "ffmpeg": {
+        "bytes": 441792,
+        "sha256": "6b8b77fcb1508beab2eaac40e45af1bd264be129bba1be228987fb2ad6eb140b"
+      },
+      "ffprobe": {
+        "bytes": 252016,
+        "sha256": "719c2df75da218ff699185c0135608726d7fe131c26c36e5d5f5e597fc0908a7"
+      },
+      "libSvtAv1Enc.4.dylib": {
+        "before": {
+          "bytes": 3047840,
+          "sha256": "73fdb8467e9346b14ab79994282f0e1bd6d41d79df7f6db2255ccf2c4111ed5d"
+        },
+        "bytes": 3047840,
+        "sha256": "87fcfb6f554f09ee58dc1ca1a2b1e8377bc24617c84960e2d16b3bf08e7f52fb"
+      },
+      "libavcodec.63.dylib": {
+        "bytes": 9827168,
+        "sha256": "e15a70064824a20212e68511b8d890b021fed37ce33d5e7616ed2c9827182bb6"
+      },
+      "libavdevice.63.dylib": {
+        "bytes": 132224,
+        "sha256": "1ac2c423c286a90c5641a7d069fa65a7789819892e7dd3e761c1f2f8fe854d71"
+      },
+      "libavfilter.12.dylib": {
+        "bytes": 2981056,
+        "sha256": "cab64c4aa0c2a70c362b852b748def7b538d5b14d7ad8996988d3bf706b4f327"
+      },
+      "libavformat.63.dylib": {
+        "bytes": 2460800,
+        "sha256": "6270665f96d22a7e5a20e401cc82b146fc18b3692ff44c11fa1734466bc21f4d"
+      },
+      "libavutil.61.dylib": {
+        "bytes": 640864,
+        "sha256": "9dbca55e321fb8afc614adac99d841bf8a99de39b974aa9e2ae77d7f81ce1128"
+      },
+      "libcrypto.4.dylib": {
+        "bytes": 4927328,
+        "sha256": "3a44e54f0acddcd9ab074e406fcaefc87b952b7fde01a043579a8829032d26d9"
+      },
+      "libdav1d.7.dylib": {
+        "bytes": 842000,
+        "sha256": "8c6d27ffa8f1e22718b4441ab7724b7add70150193cb35d1c3e2f0f3e85a7d5b"
+      },
+      "liblzma.5.dylib": {
+        "bytes": 166496,
+        "sha256": "731941712c42b81631a848aeda47bbb37c69203f7250ee039e119e4909054fa5"
+      },
+      "libmp3lame.0.dylib": {
+        "bytes": 251584,
+        "sha256": "ab47024aafb031ace1ef329204b9097a7b665e58bf2d22c70e62dbdbad7a8b72"
+      },
+      "libmpg123.0.dylib": {
+        "bytes": 286688,
+        "sha256": "d1ac94ca2fa7f305cf6c4261483e60456f73a77526a0de5a75573c2b591d332f"
+      },
+      "libopus.0.dylib": {
+        "bytes": 339392,
+        "sha256": "9656220ccbc9ad384c14007ba17f443c53fa59a1dc228869ee9620030d346ec2"
+      },
+      "libssl.4.dylib": {
+        "bytes": 991184,
+        "sha256": "7873a00254c7615447b2e5be02bf849cb2d7f1e8dd208124ce70837ce6ad12cb"
+      },
+      "libswresample.7.dylib": {
+        "bytes": 119472,
+        "sha256": "f3daffcd4c2e79541e0b9a48c8f3a16f6d661975ac4481e6ab8a8c647b9d6b63"
+      },
+      "libswscale.10.dylib": {
+        "bytes": 734080,
+        "sha256": "9fef1e741c74a506f9da828e52271ea640cf679059f3ce6869e8897db80f0c33"
+      },
+      "libvmaf.3.dylib": {
+        "bytes": 896560,
+        "sha256": "9dc547b56d1da232a32f808ff6724dad6cd6c0bd64f21df8ae96413e3853ec4b"
+      },
+      "libvpx.12.dylib": {
+        "bytes": 1737744,
+        "sha256": "e7f7fc33db9ae8e715689898e8fa3dca27636eadd3706b4e8a9f512934124a45"
+      },
+      "libx264.165.dylib": {
+        "bytes": 1256288,
+        "sha256": "66eb517205f16901d94b693eeb368da40bb73dbbdfaddbb9befabd36e727566a"
+      },
+      "libx265.224.dylib": {
+        "before": {
+          "bytes": 7713168,
+          "sha256": "ad62b9cdeba5c76f47dd20b0fc7a2424e68679035814fa49d9ebbb9d41bdcda1"
+        },
+        "bytes": 7713168,
+        "sha256": "3c2a27c5e75bc1dacd4cf739751af244ed08a5df1b94012cac41677a35314950"
+      }
+    },
+    "minimum": "27.2",
+    "notices": {
+      "dav1d/COPYING": {
+        "bytes": 1317,
+        "sha256": "dd92c3c2247c5651606fc23a5e2d6a1ebc5ace9a3e49cbde0e12f05ad1cb1ee5"
+      },
+      "ffmpeg/COPYING.GPLv2": {
+        "bytes": 18092,
+        "sha256": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643"
+      },
+      "ffmpeg/COPYING.GPLv3": {
+        "bytes": 35147,
+        "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
+      },
+      "ffmpeg/COPYING.LGPLv2.1": {
+        "bytes": 26517,
+        "sha256": "246041b6ecf9bc32d718a62c57877c78b5eb397b6467e74ed7ae2626ab189c30"
+      },
+      "ffmpeg/COPYING.LGPLv3": {
+        "bytes": 7651,
+        "sha256": "da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768"
+      },
+      "ffmpeg/LICENSE.md": {
+        "bytes": 4352,
+        "sha256": "e6dc72d5665a1ebd6dcc841de59278dad4ca77ecc47b03f1064a55c3e9ea8bb8"
+      },
+      "lame/COPYING": {
+        "bytes": 25281,
+        "sha256": "e64f9c5a18f56828c10a575df13ade641aa3af4512a7afe6c411256943b57aaf"
+      },
+      "lame/LICENSE": {
+        "bytes": 503,
+        "sha256": "5c1f8d44f1eacbea3e1c31ff6ee11a4e1690ccbed4ee4af16de3b6eb61dc69a8"
+      },
+      "libvmaf/LICENSE": {
+        "bytes": 2833,
+        "sha256": "a6fdb51d02b9dfe198e55534bb8047fe6d756eda117f4ff83de98f92c1952710"
+      },
+      "libvpx/AUTHORS": {
+        "bytes": 9579,
+        "sha256": "8a98b560e5314713550e6d3ba2d8acf3ef54dfc870fc448bef08a7c57648a0bd"
+      },
+      "libvpx/LICENSE": {
+        "bytes": 1537,
+        "sha256": "8267348d5af1262c11d1a08de2f5afc77457755f1ac658627dd9acf71011d615"
+      },
+      "mpg123/AUTHORS": {
+        "bytes": 9435,
+        "sha256": "f924e9dd185b88ccabe9373b7ff074d3a284b1c197613256186335e83d6bd50f"
+      },
+      "mpg123/COPYING": {
+        "bytes": 40718,
+        "sha256": "c22482728a634a8dfdb4ff72a96d4c1ed64cd8f3e79335c401751ac591609366"
+      },
+      "openssl@4/AUTHORS.md": {
+        "bytes": 1022,
+        "sha256": "b9f638dfc06b59c2d3b808186c3b30f713805a5db390f5b77b1703ac58acb83e"
+      },
+      "openssl@4/LICENSE.txt": {
+        "bytes": 10175,
+        "sha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a"
+      },
+      "opus/AUTHORS": {
+        "bytes": 239,
+        "sha256": "f9fd849e652219ce98e008303370b352d37663d0ffb27b8dc514ad93c9c7438b"
+      },
+      "opus/COPYING": {
+        "bytes": 1945,
+        "sha256": "01e1167d54a096d123cf6dfbbeb19587278845c6481d2d66d545669846079551"
+      },
+      "svt-av1/LICENSE-BSD2.md": {
+        "bytes": 1316,
+        "sha256": "c582fcbeb9cf972a60d298bfaf41dc5adff2dd14208946edcb9bb56a281e8438"
+      },
+      "svt-av1/LICENSE.md": {
+        "bytes": 1709,
+        "sha256": "0acc2fcb27472bdc9aaf8b71f37055bbdac4f54671b7d922f241bd7fcd0dd3e6"
+      },
+      "x264/AUTHORS": {
+        "bytes": 1999,
+        "sha256": "783150c1bef404fc7140924f3006eff27c940ea73ef38b3bc76fcb9c173229a5"
+      },
+      "x264/COPYING": {
+        "bytes": 17992,
+        "sha256": "32b1062f7da84967e7019d01ab805935caa7ab7321a7ced0e30ebe75e5df1670"
+      },
+      "x265/COPYING": {
+        "bytes": 18120,
+        "sha256": "d8afb1bcc7a2cfc603683b168d6987ef0a48e59e0da3693bf55c5d33b67e2b49"
+      },
+      "xz/AUTHORS": {
+        "bytes": 2146,
+        "sha256": "01e6df90d71d591f4307db3f397a5a4fac93b18533f5a3862156f1a0a7dc8610"
+      },
+      "xz/COPYING": {
+        "bytes": 3119,
+        "sha256": "616a3ad264ce29b8f1cb97e53037b139d406899ca8d1f799651e17bfa09830b8"
+      },
+      "xz/COPYING.0BSD": {
+        "bytes": 607,
+        "sha256": "0b01625d853911cd0e2e088dcfb743261034a091bb379246cb25a14cc4c74bf1"
+      },
+      "xz/COPYING.GPLv2": {
+        "bytes": 17984,
+        "sha256": "edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6"
+      },
+      "xz/COPYING.GPLv3": {
+        "bytes": 35149,
+        "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+      },
+      "xz/COPYING.LGPLv2.1": {
+        "bytes": 26419,
+        "sha256": "20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95"
+      }
+    },
+    "version": "9.1"
+  }
+}

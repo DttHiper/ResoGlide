@@ -1,0 +1,78 @@
+{
+  "aarch64-apple-darwin": {
+    "source": "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-osx-arm64-1.23.2.tgz",
+    "archive": {
+      "bytes": 9999931,
+      "sha256": "b4d513ab2b26f088c66891dbbc1408166708773d7cc4163de7bdca0e9bbb7856"
+    },
+    "library": {
+      "name": "libonnxruntime.1.23.2.dylib",
+      "bytes": 35138784,
+      "sha256": "d306d2bc768540766c7ed8a1e0ff05d2870c77a934ebeee4a7bafa1b732ef299"
+    },
+    "dependencies": [
+      "CoreML",
+      "Cocoa",
+      "IOKit",
+      "QuartzCore",
+      "Metal",
+      "IOSurface",
+      "Foundation",
+      "CoreFoundation",
+      "iconv",
+      "libc++",
+      "libSystem",
+      "objc"
+    ],
+    "media": null
+  },
+  "x86_64-unknown-linux-gnu": {
+    "source": "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-linux-x64-1.23.2.tgz",
+    "archive": {
+      "bytes": 8309231,
+      "sha256": "1fa4dcaef22f6f7d5cd81b28c2800414350c10116f5fdd46a2160082551c5f9b"
+    },
+    "library": {
+      "name": "libonnxruntime.so.1.23.2",
+      "bytes": 22326072,
+      "sha256": "13ab8084954fa4a47c777880180b90810d6020f021441395712b48a75b74c68b"
+    },
+    "dependencies": [
+      "libdl",
+      "librt",
+      "pthread",
+      "libstdc++",
+      "libm",
+      "libgcc_s",
+      "libc",
+      "ld-linux-x86-64"
+    ],
+    "media": null
+  },
+  "x86_64-pc-windows-msvc": {
+    "source": "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-win-x64-1.23.2.zip",
+    "archive": {
+      "bytes": 78127794,
+      "sha256": "0b38df9af21834e41e73d602d90db5cb06dbd1ca618948b8f1d66d607ac9f3cd"
+    },
+    "library": {
+      "name": "onnxruntime.dll",
+      "bytes": 14186016,
+      "sha256": "dec964ab1ee36cc9b0ae247d13b376627992fc57dec0454354017ab8fd84f1ea"
+    },
+    "dependencies": [
+      "KERNEL32",
+      "ADVAPI32",
+      "MSVCP140",
+      "MSVCP140_1",
+      "api-ms-win-core-path",
+      "dbghelp",
+      "SETUPAPI",
+      "dxgi",
+      "VCRUNTIME140_1",
+      "VCRUNTIME140",
+      "UCRT"
+    ],
+    "media": null
+  }
+}

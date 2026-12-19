@@ -1,0 +1,74 @@
+{
+	"productName": "ResoGlide",
+	"identifier": "studio.resoglide.desktop",
+	"build": { "frontendDist": "../dist" },
+	"app": {
+		"windows": [
+			{
+				"title": "ResoGlide",
+				"titleBarStyle": "Transparent",
+				"width": 1160,
+				"height": 780,
+				"minWidth": 420,
+				"zoomHotkeysEnabled": false,
+				"minHeight": 540
+			}
+		],
+		"security": {
+			"csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; media-src clip: http://clip.localhost; img-src 'self' blob:; style-src 'self' 'unsafe-inline'",
+			"capabilities": [
+				{
+					"identifier": "workspace",
+					"windows": ["main"],
+					"permissions": [
+						"core:event:allow-listen",
+						"core:event:allow-unlisten"
+					]
+				}
+			]
+		}
+	},
+	"bundle": {
+		"active": false,
+		"createUpdaterArtifacts": false,
+		"category": "Photography",
+		"shortDescription": "Offline AI image, animation, and video enhancement",
+		"license": "LicenseRef-ResoGlide-Source-Available",
+		"icon": [
+			"icons/32x32.png",
+			"icons/128x128.png",
+			"icons/128x128@2x.png",
+			"icons/icon.icns",
+			"icons/icon.ico",
+			"icons/icon.png"
+		],
+		"macOS": { "minimumSystemVersion": "13.4" },
+		"windows": {
+			"nsis": {
+				"installMode": "currentUser",
+				"headerImage": "../assets/brand/installer/nsis-header.bmp",
+				"sidebarImage": "../assets/brand/installer/nsis-sidebar.bmp"
+			},
+			"webviewInstallMode": { "type": "downloadBootstrapper" }
+		},
+		"linux": {
+			"appimage": { "bundleMediaFramework": false },
+			"deb": {},
+			"rpm": {}
+		}
+	},
+	"plugins": {
+		"updater": {
+			"pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEM0MkM0RDg1QUJFNkMxNDgKUldSSXdlYXJoVTBzeEE2VTRIZ3c4NWI3V2ZrcituUDNUY29hQkNIT1pTYjhPNkNJNnFMQUNMZ2IK",
+			"endpoints": [
+				"https://github.com/DttHiper/ResoGlide/releases/latest/download/latest.json"
+			],
+			"requireSignedVersion": true,
+			"allowDowngrades": false,
+			"dangerousInsecureTransportProtocol": false,
+			"windows": {
+				"installMode": "passive"
+			}
+		}
+	}
+}
