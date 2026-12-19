@@ -87,6 +87,14 @@ ResoGlide checks the GPU, driver, installed CUDA libraries (12.8 or later in the
 
 Quit and reopen ResoGlide to apply your selection. To switch back, select **Switch to DirectML** on Windows or **Restore default CPU** on Linux. ResoGlide keeps the verified CUDA files for offline use.
 
+### Automatic precision on NVIDIA GPUs
+
+With CUDA active, **Automatic** and **GPU + CPU** can test TF32 on compatible GPUs. If a compatible TensorRT 10 installation is already available, ResoGlide also tests TensorRT with FP16 off and, where supported, on. It uses the same verified FP32 models and local test patterns. No extra downloads are required.
+
+The first large upscale or RIFE interpolation can take longer, especially while TensorRT builds engines. ResoGlide measures each model separately and remembers the result until you quit. Small jobs skip calibration. RIFE checks each eligible padded frame size separately.
+
+A mode must cut median inference time by at least 10% against CUDA FP32 on stable samples. On each sample, the largest 8-bit channel difference must be at most 2 and the root mean square difference at most 0.5. Uncertain results keep FP32. If a selected mode fails, ResoGlide retries with CUDA FP32 before the usual fallbacks. The comparison cannot guarantee identical pixels or faster processing for every file.
+
 ## Quick start (development)
 
 Requires **Rust 1.100.0**, **Node 26.13.1**, and the [Tauri v2 prerequisites](https://v2.tauri.app/start/prerequisites/).

@@ -108,9 +108,9 @@ impl CheckpointCodec {
 /// mid-job provider fallback.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ProviderResumePolicy {
-    /// Allows fallback or resume across verified FP32 execution providers
-    /// (e.g. Core ML → CPU, CUDA → CPU) while enforcing identical model
-    /// SHA-256, FP32 precision, tiling, scale, denoise and dimensions.
+    /// Allows provider changes while enforcing identical FP32 model bytes,
+    /// tiling, scale, denoise and dimensions. The session diagnostics record
+    /// the actual provider and any locally validated reduced precision.
     #[default]
     AllowVerifiedFp32Fallback,
     /// Requires identical processor preference and execution provider family
@@ -168,6 +168,7 @@ pub struct ModelIdentity {
     pub model_sha256: String,
     pub model_bytes: u64,
     pub native_scale: u32,
+    /// Precision of the stored ONNX model, independent of execution mode.
     pub precision: String,
 }
 

@@ -3,6 +3,7 @@ mod cuda;
 mod cuda_windows;
 pub use cuda::{CudaCheck, CudaTarget, init_cuda_runtime, inspect_cuda_dependencies};
 
+use crate::inference::precision::{self, Shape};
 use crate::provider::{self, Plan, Preference};
 use crate::{Denoise, Result, checkpoint, inference, media::bounded, models, tiles};
 use image::{
@@ -397,6 +398,18 @@ pub(crate) struct Engine {
     scratch: tiles::TileScratch,
 }
 
+fn verified_provider(plan: &Plan, session: &mut ort::session::Session) -> Result<String> {
+    let executed = inference::providers(session).map_err(|e| Failure("profiling", e))?;
+    if !precision::confirms(plan.config, &executed) {
+        return Err(Failure(
+            "profiling",
+            "Selected NVIDIA provider assigned no kernels".into(),
+        )
+        .into());
+    }
+    Ok(plan.evidence(&executed, provider::capabilities()))
+}
+
 impl Engine {
     pub fn frame(
         &mut self,
@@ -410,9 +423,7 @@ impl Engine {
             let out = inference::run(tile, &mut self.session, self.native)
                 .map_err(|e| Failure("execution", e))?;
             if self.provider.is_empty() {
-                let executed =
-                    inference::providers(&mut self.session).map_err(|e| Failure("profiling", e))?;
-                self.provider = self.plan.evidence(&executed, provider::capabilities());
+                self.provider = verified_provider(&self.plan, &mut self.session)?;
             }
             report(index * total + n, count * total, &self.provider);
             checkpoint()?;
@@ -448,9 +459,7 @@ impl Engine {
                 let out_dims = inference::run_into(tile, session, native, inf_scratch)
                     .map_err(|e| Failure("execution", e))?;
                 if provider.is_empty() {
-                    let executed =
-                        inference::providers(session).map_err(|e| Failure("profiling", e))?;
-                    *provider = plan.evidence(&executed, provider::capabilities());
+                    *provider = verified_provider(plan, session)?;
                 }
                 report(n, total, provider);
                 checkpoint()?;
@@ -501,17 +510,40 @@ impl Runner {
     pub fn has_active_session(&self) -> bool {
         self.engine.is_some()
     }
+    pub(crate) fn release_nvidia_session(&mut self) {
+        if self.engine.as_ref().is_some_and(|e| {
+            matches!(
+                e.plan.config,
+                provider::Config::Cuda { .. } | provider::Config::TensorRt { .. }
+            )
+        }) {
+            self.engine = None;
+        }
+    }
     pub fn session_init_count(&self) -> u64 {
         self.session_inits
     }
+    fn plan_for(&self, workload: (u32, u32, u32)) -> (Plan, Option<precision::Calibration>) {
+        if let Some(plan) = &self.fallback {
+            return (plan.clone(), None);
+        }
+        let mut plan = provider::capabilities().select(self.preference, workload);
+        let (w, h, frames) = workload;
+        let probe = precision::prepare(
+            &self.model,
+            &mut plan,
+            Shape::Tile,
+            crate::tile_count(w, h).saturating_mul(frames) >= 24,
+        );
+        (plan, probe)
+    }
     pub(crate) fn will_initialize_for(&self, workload: (u32, u32, u32)) -> bool {
-        let plan = self
-            .fallback
-            .clone()
-            .unwrap_or_else(|| provider::capabilities().select(self.preference, workload));
-        self.engine
-            .as_ref()
-            .is_none_or(|e| e.plan.config != plan.config)
+        let (plan, probe) = self.plan_for(workload);
+        probe.is_some()
+            || self
+                .engine
+                .as_ref()
+                .is_none_or(|e| e.plan.config != plan.config)
     }
     /// Compare the current file with the SHA-256 verified bytes, without a second model allocation.
     pub fn check_file(&self, path: &Path) -> Result<()> {
@@ -618,11 +650,18 @@ impl Runner {
     ) -> Result<(T, String, RunStats)> {
         checkpoint()?;
         runtime()?;
-        let plan = self
-            .fallback
-            .clone()
-            .unwrap_or_else(|| provider::capabilities().select(self.preference, workload));
-        self.run_plan_with_stats(plan, progress, work, inference::build_session)
+        let (mut plan, probe) = self.plan_for(workload);
+        let mut calibration = Duration::ZERO;
+        if let Some(probe) = probe {
+            self.engine = None;
+            let start = Instant::now();
+            probe.run(&self.model, &mut plan)?;
+            calibration = start.elapsed();
+        }
+        let (value, provider, mut stats) =
+            self.run_plan_with_stats(plan, progress, work, inference::build_session)?;
+        stats.cold_init_duration += calibration;
+        Ok((value, provider, stats))
     }
 
     #[cfg(test)]
@@ -658,8 +697,17 @@ impl Runner {
                 if self.engine.is_none() {
                     let dir = tempfile::tempdir()?;
                     let init_start = Instant::now();
-                    let session = initialize(&self.model.bytes, plan.config, dir.path())
+                    let mut session = initialize(&self.model.bytes, plan.config, dir.path())
                         .map_err(|e| Failure("initialization", e))?;
+                    let provider = precision::verify_engine(
+                        &self.model,
+                        plan.config,
+                        Shape::Tile,
+                        &mut session,
+                    )
+                    .map_err(|e| Failure("validation", e))?
+                    .map(|executed| plan.evidence(&executed, provider::capabilities()))
+                    .unwrap_or_default();
                     stats.cold_init_duration += init_start.elapsed();
                     stats.sessions_initialized += 1;
                     self.session_inits += 1;
@@ -667,7 +715,7 @@ impl Runner {
                         native: self.model.spec.scale,
                         session,
                         _profile: dir,
-                        provider: String::new(),
+                        provider,
                         plan: plan.clone(),
                         scratch: tiles::TileScratch::default(),
                     });
@@ -688,22 +736,19 @@ impl Runner {
                     if failure.1.to_string() == "Cancelled" {
                         return Err("Cancelled".into());
                     }
-                    match plan.config {
-                        provider::Config::TensorRt { device, vram_mib } => {
-                            inference::invalidate_trt_cache(&self.model.bytes, device, vram_mib);
-                        }
-                        provider::Config::MiGraphX {
-                            device,
-                            fixed: true,
-                            vram_mib,
-                        } => {
-                            inference::invalidate_migraphx_cache(
-                                &self.model.bytes,
-                                device,
-                                vram_mib,
-                            );
-                        }
-                        _ => {}
+                    precision::reject(
+                        &self.model,
+                        plan.config,
+                        Shape::Tile,
+                        &failure.1.to_string(),
+                    );
+                    if let provider::Config::MiGraphX {
+                        device,
+                        fixed: true,
+                        vram_mib,
+                    } = plan.config
+                    {
+                        inference::invalidate_migraphx_cache(&self.model.bytes, device, vram_mib);
                     }
                     let Some(status) = plan.retry(failure.0, &failure.1.to_string()) else {
                         if !plan.reason.is_empty() {
@@ -811,6 +856,7 @@ mod tests {
         let mut runner = Runner::new(model, true);
         let gpu_plan = Plan::new(
             Config::TensorRt {
+                fp16: false,
                 device: 0,
                 vram_mib: 8192,
             },
@@ -854,6 +900,7 @@ mod tests {
         };
         let trt = Plan::new(
             Config::TensorRt {
+                fp16: false,
                 device: 0,
                 vram_mib: 8192,
             },
@@ -887,15 +934,18 @@ mod tests {
             attempts,
             [
                 Config::TensorRt {
+                    fp16: false,
                     device: 0,
                     vram_mib: 8192
                 },
                 Config::Cuda {
+                    tf32: false,
                     device: 0,
                     fixed: true,
                     mem_limit_mib: 2048
                 },
                 Config::Cuda {
+                    tf32: false,
                     device: 0,
                     fixed: false,
                     mem_limit_mib: 2048
@@ -910,6 +960,7 @@ mod tests {
         // Switching device ID must not reuse the cached CPU session.
         let other_gpu = Plan::new(
             Config::Cuda {
+                tf32: false,
                 device: 1,
                 fixed: true,
                 mem_limit_mib: 2048,
@@ -1059,6 +1110,44 @@ mod tests {
                 .to_string()
                 .contains("migraphx compile error")
         );
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires verified Anime and CPU runtime"]
+    fn release_only_nvidia_session_before_rife() -> Result<()> {
+        let _guard = crate::CANCEL_LOCK.lock().unwrap();
+        crate::reset();
+        runtime()?;
+        let model = models::load(
+            Path::new(&std::env::var_os("RESOGLIDE_MODEL").unwrap()),
+            None,
+        )?;
+        let mut runner = Runner::new(model, true);
+        for cfg in [
+            Config::Cpu,
+            Config::Cuda {
+                device: 0,
+                fixed: true,
+                tf32: true,
+                mem_limit_mib: 2048,
+            },
+            Config::TensorRt {
+                device: 0,
+                vram_mib: 8192,
+                fp16: true,
+            },
+        ] {
+            runner.run_plan(
+                Plan::new(Config::Cpu, String::new()),
+                &mut |_, _, _| {},
+                |_, _| Ok(()),
+                inference::build_session,
+            )?;
+            // Exercise ownership using a real CPU session and a simulated selection.
+            runner.engine.as_mut().unwrap().plan.config = cfg;
+            runner.release_nvidia_session();
+            assert_eq!(runner.has_active_session(), cfg == Config::Cpu);
+        }
         Ok(())
     }
 }

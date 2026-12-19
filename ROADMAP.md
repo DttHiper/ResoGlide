@@ -2,6 +2,10 @@
 
 Official targets are **macOS Apple Silicon (arm64)**, **Windows x64**, and **Linux x64**.
 
+## v1.2.5
+
+- On eligible NVIDIA GPUs, compare CUDA TF32 and available TensorRT modes, including FP16, against CUDA FP32 for upscaling and RIFE. Use local quality and timing checks, with automatic FP32 retry.
+
 ## v1.2.4
 
 - Windows and Linux x64 detect CUDA 12 and 13, reuse verified installations, and offer the matching ONNX Runtime 1.32.0 package. Windows setup selects the matching cuDNN installer when needed.

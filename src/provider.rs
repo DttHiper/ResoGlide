@@ -82,10 +82,12 @@ pub(crate) enum Config {
         fixed: bool,
     },
     TensorRt {
+        fp16: bool,
         device: i32,
         vram_mib: u32,
     },
     Cuda {
+        tf32: bool,
         device: i32,
         fixed: bool,
         mem_limit_mib: u32,
@@ -221,17 +223,19 @@ impl Config {
             Self::Cpu => "CPU".into(),
             Self::CoreMl { fixed: true } => "Core ML fixed".into(),
             Self::CoreMl { fixed: false } => "Core ML dynamic".into(),
-            Self::TensorRt { device, .. } => format!("TensorRT#{device} fixed"),
+            Self::TensorRt { device, fp16, .. } => {
+                format!("TensorRT#{device} fixed{}", if fp16 { " FP16" } else { "" })
+            }
             Self::Cuda {
                 device,
-                fixed: true,
+                tf32,
+                fixed,
                 ..
-            } => format!("CUDA#{device} fixed"),
-            Self::Cuda {
-                device,
-                fixed: false,
-                ..
-            } => format!("CUDA#{device} dynamic"),
+            } => format!(
+                "CUDA#{device} {} {}",
+                if fixed { "fixed" } else { "dynamic" },
+                if tf32 { "TF32" } else { "FP32" }
+            ),
             Self::DirectMl {
                 device,
                 fixed: true,
@@ -303,6 +307,10 @@ fn support_flag(result: &Result<bool, String>) -> &'static str {
 }
 
 impl Capabilities {
+    pub(crate) fn nvidia(&self, device: i32) -> Option<&crate::hardware::NvidiaGpu> {
+        self.probe.gpus.iter().find(|gpu| gpu.id == device)
+    }
+
     pub(crate) fn cuda_driver(&self) -> u32 {
         self.probe.cuda_driver.unwrap_or(0)
     }
@@ -502,15 +510,18 @@ impl Capabilities {
                             && matches!(self.cuda, Ok(true))
                         {
                             candidates.push(Config::TensorRt {
+                                fp16: false,
                                 device: gpu.id,
                                 vram_mib: gpu.vram_mib(),
                             });
                             candidates.push(Config::Cuda {
+                                tf32: false,
                                 device: gpu.id,
                                 fixed: true,
                                 mem_limit_mib: cuda_mem_limit_mib(gpu.vram_mib()),
                             });
                             candidates.push(Config::Cuda {
+                                tf32: false,
                                 device: gpu.id,
                                 fixed: false,
                                 mem_limit_mib: cuda_mem_limit_mib(gpu.vram_mib()),
@@ -520,12 +531,14 @@ impl Capabilities {
                                 Ok(true) => {
                                     if fixed {
                                         candidates.push(Config::Cuda {
+                                            tf32: false,
                                             device: gpu.id,
                                             fixed: true,
                                             mem_limit_mib: cuda_mem_limit_mib(gpu.vram_mib()),
                                         });
                                     }
                                     candidates.push(Config::Cuda {
+                                        tf32: false,
                                         device: gpu.id,
                                         fixed: false,
                                         mem_limit_mib: cuda_mem_limit_mib(gpu.vram_mib()),
@@ -830,13 +843,17 @@ impl Plan {
             Config::Cpu => Vec::new(),
             Config::CoreMl { fixed: true } => vec![Config::CoreMl { fixed: false }, Config::Cpu],
             Config::CoreMl { fixed: false } => vec![Config::Cpu],
-            Config::TensorRt { device, vram_mib } => vec![
+            Config::TensorRt {
+                device, vram_mib, ..
+            } => vec![
                 Config::Cuda {
+                    tf32: false,
                     device,
                     fixed: true,
                     mem_limit_mib: cuda_mem_limit_mib(vram_mib),
                 },
                 Config::Cuda {
+                    tf32: false,
                     device,
                     fixed: false,
                     mem_limit_mib: cuda_mem_limit_mib(vram_mib),
@@ -847,8 +864,10 @@ impl Plan {
                 device,
                 fixed: true,
                 mem_limit_mib,
+                ..
             } => vec![
                 Config::Cuda {
+                    tf32: false,
                     device,
                     fixed: false,
                     mem_limit_mib,
@@ -1139,6 +1158,7 @@ mod tests {
         assert_eq!(
             nv_trt.select(Preference::Automatic, (140, 140, 1)).config,
             Config::Cuda {
+                tf32: false,
                 device: 0,
                 fixed: false,
                 mem_limit_mib: 2048
@@ -1147,6 +1167,7 @@ mod tests {
         assert_eq!(
             nv_trt.select(Preference::GpuWithCpu, (140, 140, 1)).config,
             Config::TensorRt {
+                fp16: false,
                 device: 0,
                 vram_mib: 12288
             }
@@ -1266,6 +1287,7 @@ mod tests {
         assert_eq!(
             multi.select(Preference::Automatic, PHOTO).config,
             Config::TensorRt {
+                fp16: false,
                 device: 1,
                 vram_mib: 12288
             }
@@ -1274,6 +1296,7 @@ mod tests {
         assert_eq!(
             multi.select(Preference::Automatic, (140, 140, 1)).config,
             Config::Cuda {
+                tf32: false,
                 device: 1,
                 fixed: false,
                 mem_limit_mib: 2048
@@ -1300,6 +1323,7 @@ mod tests {
         assert_eq!(
             turing_pair.select(Preference::Automatic, PHOTO).config,
             Config::Cuda {
+                tf32: false,
                 device: 1,
                 fixed: true,
                 mem_limit_mib: 2048
@@ -1321,11 +1345,53 @@ mod tests {
         assert_eq!(
             pascal.select(Preference::Automatic, PHOTO).config,
             Config::Cuda {
+                tf32: false,
                 device: 0,
                 fixed: true,
                 mem_limit_mib: 2048
             }
         );
+    }
+
+    #[test]
+    fn session_diagnostics_keep_precision_before_the_separator() {
+        for (cfg, mode) in [
+            (
+                Config::Cuda {
+                    device: 0,
+                    fixed: false,
+                    tf32: false,
+                    mem_limit_mib: 2048,
+                },
+                "FP32",
+            ),
+            (
+                Config::Cuda {
+                    device: 0,
+                    fixed: true,
+                    tf32: true,
+                    mem_limit_mib: 2048,
+                },
+                "TF32",
+            ),
+            (
+                Config::TensorRt {
+                    device: 0,
+                    vram_mib: 8192,
+                    fp16: true,
+                },
+                "FP16",
+            ),
+        ] {
+            assert!(
+                cfg.label()
+                    .split('·')
+                    .next()
+                    .unwrap()
+                    .trim()
+                    .ends_with(mode)
+            );
+        }
     }
 
     #[test]
@@ -1348,6 +1414,7 @@ mod tests {
         assert_eq!(
             plan.config,
             Config::TensorRt {
+                fp16: false,
                 device: 0,
                 vram_mib: 12288
             }
@@ -1362,6 +1429,7 @@ mod tests {
         assert_eq!(
             plan.config,
             Config::Cuda {
+                tf32: false,
                 device: 0,
                 fixed: true,
                 mem_limit_mib: 2048
@@ -1377,6 +1445,7 @@ mod tests {
         assert_eq!(
             plan.config,
             Config::Cuda {
+                tf32: false,
                 device: 0,
                 fixed: false,
                 mem_limit_mib: 2048
@@ -1644,6 +1713,7 @@ mod tests {
         assert_eq!(
             nv_plus_igpu.select(Preference::Automatic, PHOTO).config,
             Config::Cuda {
+                tf32: false,
                 device: 0,
                 fixed: true,
                 mem_limit_mib: 2048

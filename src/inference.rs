@@ -1,3 +1,4 @@
+pub(crate) mod precision;
 use crate::{
     Result, checkpoint,
     media::{Image, bounded},
@@ -58,19 +59,101 @@ fn trt_workspace_mib(vram_mib: u32) -> usize {
     }
 }
 
-pub(crate) fn trt_cache_prefix(
+#[allow(clippy::too_many_arguments)]
+fn trt_cache_prefix(
     bytes: &[u8],
     driver: u32,
     device: i32,
     vram_mib: u32,
     ws_mib: usize,
+    environment: &str,
+    shape: precision::Shape,
+    fp16: bool,
 ) -> String {
-    let digest = format!("{:x}", Sha256::digest(bytes));
-    let hash16 = &digest[..16];
+    let mut hash = Sha256::new();
+    hash.update(Sha256::digest(bytes));
+    hash.update(environment.as_bytes());
+    let digest = format!("{:x}", hash.finalize());
+    let mode = if fp16 { "fp16" } else { "fp32" };
     format!(
-        "px_ort1232_d{driver}_g{device}_{vram_mib}m_{hash16}_fp32_1x3x{0}x{0}_ws{ws_mib}",
-        crate::tiles::WINDOW
+        "px_ort_{}_d{driver}_g{device}_{vram_mib}m_{mode}_{}_ws{ws_mib}_",
+        &digest[..24],
+        shape.profile()
     )
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn tensorrt_version() -> Option<i32> {
+    #[cfg(target_os = "linux")]
+    // SAFETY: Same fixed system SONAME as the hardware probe.
+    let lib = unsafe { libloading::Library::new("libnvinfer.so.10").ok()? };
+    #[cfg(windows)]
+    let lib: libloading::Library = {
+        use libloading::os::windows::{
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, Library,
+        };
+        let paths = std::env::var_os("PATH").unwrap_or_default();
+        let path = crate::still::runtime_dir()
+            .map(Path::to_owned)
+            .into_iter()
+            .chain(std::env::split_paths(&paths))
+            .filter(|path| path.is_absolute())
+            .map(|dir| dir.join("nvinfer_10.dll"))
+            .find(|p| p.is_file())?;
+        // SAFETY: Only the selected absolute path, its directory and Windows system DLLs.
+        unsafe {
+            Library::load_with_flags(
+                path,
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+            .ok()?
+            .into()
+        }
+    };
+    // SAFETY: TensorRT 10 exports this zero-argument C function returning int32_t.
+    let version = unsafe {
+        lib.get::<unsafe extern "C" fn() -> i32>(c"getInferLibVersion")
+            .ok()?()
+    };
+    (version > 0).then_some(version)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn tensorrt_version() -> Option<i32> {
+    None
+}
+
+fn engine_prefix(
+    bytes: &[u8],
+    device: i32,
+    vram_mib: u32,
+    shape: precision::Shape,
+    fp16: bool,
+) -> Option<String> {
+    static TRT: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
+    let version = (*TRT.get_or_init(tensorrt_version))?;
+    let caps = crate::provider::capabilities();
+    let gpu = caps.nvidia(device)?;
+    let cuda = match crate::still::PACKAGED.get() {
+        Some(crate::still::PackagedProvider::Cuda(target)) => Some(target),
+        _ => None,
+    };
+    let environment = format!(
+        "{}|{cuda:?}|trt{version}|{}|{:?}",
+        ort::info(),
+        gpu.name,
+        gpu.cc
+    );
+    Some(trt_cache_prefix(
+        bytes,
+        caps.cuda_driver(),
+        device,
+        vram_mib,
+        trt_workspace_mib(vram_mib),
+        &environment,
+        shape,
+        fp16,
+    ))
 }
 
 fn prepare_trt_cache_in(dir: &Path, check_space: bool) -> Option<PathBuf> {
@@ -197,29 +280,29 @@ pub(crate) fn invalidate_migraphx_cache(bytes: &[u8], device: i32, vram_mib: u32
     }
 }
 
-pub(crate) fn invalidate_trt_cache(bytes: &[u8], device: i32, vram_mib: u32) {
-    let Some(dir) = crate::still::trt_cache_dir() else {
-        return;
-    };
-    let ws_mib = trt_workspace_mib(vram_mib);
-    let prefix = trt_cache_prefix(
-        bytes,
-        crate::provider::capabilities().cuda_driver(),
-        device,
-        vram_mib,
-        ws_mib,
-    );
-    purge_trt_cache_prefix(dir, &prefix);
+pub(crate) fn invalidate_trt_cache(
+    bytes: &[u8],
+    device: i32,
+    vram_mib: u32,
+    shape: precision::Shape,
+    fp16: bool,
+) {
+    if let Some(dir) = crate::still::trt_cache_dir()
+        && dir.symlink_metadata().is_ok_and(|m| m.is_dir())
+        && let Some(prefix) = engine_prefix(bytes, device, vram_mib, shape, fp16)
+    {
+        purge_trt_cache_prefix(dir, &prefix);
+    }
 }
 
-fn build_cuda_ep(device: i32, mem_limit_mib: u32) -> ExecutionProviderDispatch {
+fn build_cuda_ep(device: i32, mem_limit_mib: u32, tf32: bool) -> ExecutionProviderDispatch {
     CUDA::default()
         .with_device_id(device)
         .with_memory_limit((mem_limit_mib as usize) << 20)
         .with_arena_extend_strategy(ArenaExtendStrategy::SameAsRequested)
         .with_conv_algorithm_search(ConvAlgorithmSearch::Heuristic)
         .with_conv_max_workspace(false)
-        .with_tf32(false)
+        .with_tf32(tf32)
         .build()
         .error_on_failure()
 }
@@ -448,6 +531,15 @@ fn append_migraphx(
 }
 
 pub(crate) fn build_session(bytes: &[u8], config: Config, dir: &Path) -> Result<Session> {
+    build_for_shape(bytes, config, dir, precision::Shape::Tile)
+}
+
+pub(crate) fn build_for_shape(
+    bytes: &[u8],
+    config: Config,
+    dir: &Path,
+    input: precision::Shape,
+) -> Result<Session> {
     let avail = std::thread::available_parallelism().map_or(3, |n| n.get());
     let intra_threads = match config {
         Config::Cpu => (avail / 2).clamp(2, 6).min(avail),
@@ -466,13 +558,12 @@ pub(crate) fn build_session(bytes: &[u8], config: Config, dir: &Path) -> Result<
             | Config::MiGraphX { fixed: true, .. }
             | Config::OpenVino { fixed: true, .. }
     ) {
-        // The three pinned graphs use these symbolic input axes. Fixing them
-        // before partitioning lets the provider fuse otherwise dynamic subgraphs.
-        let n = crate::tiles::WINDOW;
+        // Fix symbolic axes before partitioning. RIFE uses the padded frame shape.
+        let [_, _, height, width] = input.dims();
         builder = builder
             .with_dimension_override("batch", 1)?
-            .with_dimension_override("width", i64::from(n))?
-            .with_dimension_override("height", i64::from(n))?;
+            .with_dimension_override("width", width as i64)?
+            .with_dimension_override("height", height as i64)?;
     }
     let mut active_trt_cache: Option<(PathBuf, String)> = None;
     let mut active_bounded_cache: Option<PathBuf> = None;
@@ -496,9 +587,11 @@ pub(crate) fn build_session(bytes: &[u8], config: Config, dir: &Path) -> Result<
         Config::Cuda {
             device,
             mem_limit_mib,
+            tf32,
             ..
         } => {
-            builder = builder.with_execution_providers([build_cuda_ep(device, mem_limit_mib)])?;
+            builder =
+                builder.with_execution_providers([build_cuda_ep(device, mem_limit_mib, tf32)])?;
         }
         Config::DirectMl { device, .. } => {
             // DirectML strictly requires sequential execution and disabled memory pattern optimization.
@@ -577,12 +670,16 @@ pub(crate) fn build_session(bytes: &[u8], config: Config, dir: &Path) -> Result<
                 builder = builder.with_execution_providers([ov.build().error_on_failure()])?;
             }
         }
-        Config::TensorRt { device, vram_mib } => {
+        Config::TensorRt {
+            device,
+            vram_mib,
+            fp16,
+        } => {
             let ws_mib = trt_workspace_mib(vram_mib);
-            let shape = format!("input:1x3x{0}x{0}", crate::tiles::WINDOW);
+            let shape = format!("input:{}", input.profile());
             let mut trt = TensorRT::default()
                 .with_device_id(device)
-                .with_fp16(false)
+                .with_fp16(fp16)
                 .with_int8(false)
                 .with_max_workspace_size(ws_mib << 20)
                 .with_context_memory_sharing(true)
@@ -593,23 +690,15 @@ pub(crate) fn build_session(bytes: &[u8], config: Config, dir: &Path) -> Result<
             if let Some(cache_dir) =
                 crate::still::trt_cache_dir().and_then(|d| prepare_trt_cache_in(d, true))
                 && let Some(cache_str) = cache_dir.to_str()
+                && let Some(prefix) = engine_prefix(bytes, device, vram_mib, input, fp16)
             {
-                let prefix = trt_cache_prefix(
-                    bytes,
-                    crate::provider::capabilities().cuda_driver(),
-                    device,
-                    vram_mib,
-                    ws_mib,
-                );
                 trt = trt
                     .with_engine_cache(true)
                     .with_engine_cache_path(cache_str)
-                    .with_engine_cache_prefix(&prefix)
-                    .with_timing_cache(true)
-                    .with_timing_cache_path(cache_str);
+                    .with_engine_cache_prefix(&prefix);
                 active_trt_cache = Some((cache_dir, prefix));
             }
-            let cuda = build_cuda_ep(device, crate::provider::cuda_mem_limit_mib(vram_mib));
+            let cuda = build_cuda_ep(device, crate::provider::cuda_mem_limit_mib(vram_mib), false);
             builder = builder.with_execution_providers([trt.build().error_on_failure(), cuda])?;
         }
     }
@@ -798,13 +887,42 @@ mod tests {
 
     #[test]
     fn trt_cache_prefix_tracks_configuration_changes() {
-        let base = trt_cache_prefix(b"model-a", 12080, 0, 12288, 512);
-        assert_ne!(base, trt_cache_prefix(b"model-b", 12080, 0, 12288, 512));
-        assert_ne!(base, trt_cache_prefix(b"model-a", 12060, 0, 12288, 512));
-        assert_ne!(base, trt_cache_prefix(b"model-a", 12080, 1, 12288, 512));
-        assert_ne!(base, trt_cache_prefix(b"model-a", 12080, 0, 8192, 512));
-        assert_ne!(base, trt_cache_prefix(b"model-a", 12080, 0, 12288, 256));
+        let prefix = |model: &[u8], driver, device, memory, workspace| {
+            trt_cache_prefix(
+                model,
+                driver,
+                device,
+                memory,
+                workspace,
+                "runtime-a",
+                precision::Shape::Tile,
+                false,
+            )
+        };
+        let base = prefix(b"model-a", 12080, 0, 12288, 512);
+        assert_ne!(base, prefix(b"model-b", 12080, 0, 12288, 512));
+        assert_ne!(base, prefix(b"model-a", 12060, 0, 12288, 512));
+        assert_ne!(base, prefix(b"model-a", 12080, 1, 12288, 512));
+        assert_ne!(base, prefix(b"model-a", 12080, 0, 8192, 512));
+        assert_ne!(base, prefix(b"model-a", 12080, 0, 12288, 256));
         assert!(base.contains("fp32_1x3x140x140"));
+        for (runtime, shape, half) in [
+            ("runtime-a", precision::Shape::Tile, true),
+            (
+                "runtime-a",
+                precision::Shape::Rife {
+                    width: 128,
+                    height: 256,
+                },
+                false,
+            ),
+            ("runtime-b", precision::Shape::Tile, false),
+        ] {
+            assert_ne!(
+                base,
+                trt_cache_prefix(b"model-a", 12080, 0, 12288, 512, runtime, shape, half)
+            );
+        }
     }
 
     #[test]

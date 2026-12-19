@@ -9,7 +9,7 @@ on:
       tag:
         description: Existing release tag (select the same tag as the workflow ref)
         required: true
-        default: v1.2.4
+        default: v1.2.5
 
 permissions:
   contents: read
@@ -105,17 +105,17 @@ jobs:
           echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
 
           cat > release-notes.md <<'EOF'
-          ## Automatic CUDA 12 and 13 detection
+          ## Automatic NVIDIA precision selection
 
-          - Open **GPU settings** on Windows or Linux x64 to check your CUDA libraries, driver and cuDNN 9. A working selection takes priority, followed by verified cached files. If both versions are equally suitable, ResoGlide prefers CUDA 13.
-          - New installations use **ONNX Runtime GPU 1.32.0** for CUDA 12.8 or later in the 12.x series, or CUDA 13.x. Compatible cached 1.23.2 packages still work offline. Downloads start only with your approval.
-          - On Windows, **Install missing components** offers CUDA 12.9.1 if no toolkit is installed. For cuDNN, choose the CUDA family shown in GPU settings. On Linux, install missing system libraries first. Reopen ResoGlide to apply your selection.
+          - With CUDA active on Windows or Linux x64, Automatic and GPU + CPU compare eligible TF32 and TensorRT modes against CUDA FP32 for upscaling and RIFE. FP16 requires a compatible TensorRT 10 installation. No additional model or runtime is downloaded during processing.
+          - The first large job can take longer. A mode must reduce median inference time by at least 10% on stable local samples and pass the image quality checks. Results vary by GPU and model. Sample checks cannot guarantee identical pixels on every file.
+          - ResoGlide retries with CUDA FP32 if the selected mode fails. Video diagnostics show the sessions used for upscaling and RIFE.
 
-          ## CUDA 12 ve 13 otomatik algılama
+          ## NVIDIA ekran kartlarında otomatik hassasiyet seçimi
 
-          - Windows ve Linux x64’te **GPU ayarları** kurulu CUDA kitaplıklarını, sürücüyü ve cuDNN 9’u kontrol eder. Önce çalışan seçiminiz korunur, ardından önbellekteki doğrulanmış dosyalar tercih edilir. İki sürüm de eşit derecede uygunsa ResoGlide CUDA 13’ü seçer.
-          - Yeni kurulumlarda CUDA 12.8 ve üzeri 12.x sürümleri veya CUDA 13.x için **ONNX Runtime GPU 1.32.0** kullanılır. Önbellekteki uyumlu 1.23.2 paketleri çevrimdışı çalışmaya devam eder. İndirmeler yalnızca onayınızla başlar.
-          - Windows’ta CUDA kurulu değilse **Eksikleri kur** seçeneği CUDA 12.9.1’i önerir. cuDNN kurulumunda GPU ayarlarında gösterilen CUDA sürüm ailesini seçin. Linux’ta önce eksik sistem kitaplıklarını kurun. Seçiminizi uygulamak için ResoGlide’ı yeniden açın.
+          - Windows veya Linux x64’te CUDA etkinken Otomatik ve GPU + CPU seçenekleri, büyütme ve RIFE için uygun TF32 ve TensorRT modlarını CUDA FP32 ile karşılaştırır. FP16 için uyumlu TensorRT 10 kurulu olmalıdır. İşlem sırasında ek model veya çalışma zamanı indirilmez.
+          - İlk büyük işlem daha uzun sürebilir. Bir modun seçilmesi için yerel örneklerde ölçümlerin tutarlı olması, ortanca işlem süresinin en az %10 kısalması ve görüntü kalitesi kontrollerinin geçilmesi gerekir. Sonuçlar ekran kartına ve modele göre değişir. Örnekler her dosyada aynı pikselleri garanti etmez.
+          - Seçilen mod başarısız olursa ResoGlide CUDA FP32 ile yeniden dener. Video tanılamasında büyütme ve RIFE için kullanılan oturumları görebilirsiniz.
 
           ## Downloads · İndirme
 
@@ -126,7 +126,7 @@ jobs:
           | Debian / Ubuntu x64 | `ResoGlide-Linux-x64.deb` |
           | Fedora / RHEL x64 | `ResoGlide-Linux-x64.rpm` |
 
-          [Installation and GPU setup](https://github.com/DttHiper/ResoGlide/blob/v1.2.4/README.md) · [Kurulum ve GPU ayarları](https://github.com/DttHiper/ResoGlide/blob/v1.2.4/README.tr.md)
+          [Installation and GPU setup](https://github.com/DttHiper/ResoGlide/blob/v1.2.5/README.md) · [Kurulum ve GPU ayarları](https://github.com/DttHiper/ResoGlide/blob/v1.2.5/README.tr.md)
 
           ### SHA-256
 

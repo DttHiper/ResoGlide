@@ -1141,9 +1141,17 @@ where
         }
     }
 
+    // RIFE needs its own GPU memory for calibration and inference.
+    if manifest
+        .output
+        .interpolation
+        .is_some_and(FrameRateEnhancement::is_rife)
+    {
+        runner.release_nvidia_session();
+    }
     // --- Final Assembly Phase (single encoding + single audio mux pass) ---
     let assembly_started = Instant::now();
-    let (encode_summary, _) = match assemble_verified_segments(
+    let (encode_summary, assembly_provider) = match assemble_verified_segments(
         runtime,
         workspace,
         &job_dir,
@@ -1180,6 +1188,9 @@ where
             return Err(err);
         }
     };
+    if let Some(rife) = assembly_provider {
+        active_provider = combined_provider(&active_provider, &rife);
+    }
     let assembly_ms = assembly_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
 
     let peak_checkpoint_bytes = manifest.workspace.total_checkpoint_bytes;
@@ -2306,7 +2317,7 @@ where
                 ))));
             }
             if let Some(ref prev) = manifest.execution.last_provider
-                && provider_family(prev) != provider_family(&last_provider)
+                && execution_changed(prev, &last_provider)
             {
                 let prev_copy = prev.clone();
                 push_provider_transition(
@@ -2315,7 +2326,7 @@ where
                     completed_frames,
                     prev_copy,
                     last_provider.clone(),
-                    "Verified FP32 provider change across checkpoint segment".into(),
+                    "Execution provider or precision changed across segments".into(),
                 );
             }
             manifest.execution.last_provider = Some(last_provider.clone());
@@ -2701,7 +2712,12 @@ where
                 fallback = true;
             }
             Ok(enc) => {
-                return Ok((enc, rife_session.as_ref().map(|r| r.provider().to_string())));
+                return Ok((
+                    enc,
+                    rife_session
+                        .as_ref()
+                        .and_then(|r| r.executed_provider().map(str::to_owned)),
+                ));
             }
             Err(e) => return Err(e),
         }
@@ -2710,7 +2726,9 @@ where
     result.encoder_fallback = fallback;
     Ok((
         result,
-        rife_session.as_ref().map(|r| r.provider().to_string()),
+        rife_session
+            .as_ref()
+            .and_then(|r| r.executed_provider().map(str::to_owned)),
     ))
 }
 
@@ -3151,7 +3169,7 @@ fn verify_resume_compatibility(
             ));
         }
         provider_note = Some(format!(
-            "Resumed with verified FP32 processor preference '{}' (was '{}')",
+            "Resumed with processor preference '{}' (was '{}')",
             pref.as_str(),
             manifest.execution.processor_preference.as_str()
         ));
@@ -3192,6 +3210,49 @@ fn profile_from_manifest(out: &OutputConfig) -> EncodingProfile {
         extra_args: out.encoder_extra_args.clone(),
         is_gpl_encoder: out.is_gpl_encoder,
     }
+}
+
+// Keep the leading list of observed providers and the session field readable
+// by the existing diagnostics view. Fallback notes are never kernel evidence.
+fn combined_provider(upscale: &str, rife: &str) -> String {
+    fn fields(label: &str) -> Option<(&str, &str, &str)> {
+        let (used, rest) = label.strip_suffix(')')?.split_once(" (session=")?;
+        let (session, details) = rest.split_once(" · ").unwrap_or((rest, ""));
+        (!used.is_empty()).then_some((used, session, details))
+    }
+    let Some((interpolated, second, extra)) = fields(rife) else {
+        return upscale.into();
+    };
+    let Some((scaled, first, details)) = fields(upscale) else {
+        return rife.into();
+    };
+    let mut providers = scaled.split(" + ").collect::<Vec<_>>();
+    for name in interpolated.split(" + ") {
+        if !providers.contains(&name) {
+            providers.push(name);
+        }
+    }
+    format!(
+        "{} (session={first} / RIFE {second} · {details} · RIFE {extra})",
+        providers.join(" + ")
+    )
+}
+
+fn execution_changed(previous: &str, current: &str) -> bool {
+    // Old manifests predate reduced precision. Only read the active session,
+    // as a failure note can also mention a previous TF32 or FP16 attempt.
+    fn reduced_mode(label: &str) -> Option<&str> {
+        label
+            .split_once(" (session=")?
+            .1
+            .split(['·', ')'])
+            .next()?
+            .split_whitespace()
+            .last()
+            .filter(|s| matches!(*s, "TF32" | "FP16"))
+    }
+    provider_family(previous) != provider_family(current)
+        || reduced_mode(previous) != reduced_mode(current)
 }
 
 fn provider_family(label: &str) -> &'static str {
@@ -3526,6 +3587,40 @@ fn estimated_source_bytes(manifest: &VideoJobManifest) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn combined_provider_includes_rife_cpu_retry_and_both_session_modes() {
+        let up = "CUDAExecutionProvider (session=CUDA#0 fixed TF32 · CUDA=yes)";
+        let cpu = "CPUExecutionProvider (session=CPU · fallback: TensorRT#0 fixed FP16 execution: failed)";
+        let summary = combined_provider(up, cpu);
+        assert!(summary.starts_with(
+            "CUDAExecutionProvider + CPUExecutionProvider (session=CUDA#0 fixed TF32 / RIFE CPU · "
+        ));
+        assert!(summary.contains("fallback: TensorRT#0 fixed FP16"));
+        assert_eq!(combined_provider(up, " (session=CPU · CUDA=yes)"), up);
+        let same = combined_provider(
+            up,
+            "CUDAExecutionProvider (session=CUDA#0 dynamic FP32 · CUDA=yes)",
+        );
+        assert!(same.starts_with(
+            "CUDAExecutionProvider (session=CUDA#0 fixed TF32 / RIFE CUDA#0 dynamic FP32 · "
+        ));
+    }
+
+    #[test]
+    fn checkpoint_records_precision_changes_without_mistaking_fallback_notes_for_modes() {
+        let full = "CUDAExecutionProvider (session=CUDA#0 fixed FP32 · fallback: CUDA#0 fixed TF32 execution: failed)";
+        let fast = "CUDAExecutionProvider (session=CUDA#0 fixed TF32 · CUDA=yes)";
+        let old = "CUDAExecutionProvider (session=CUDA#0 fixed · CUDA=yes)";
+        let trt = "TensorrtExecutionProvider (session=TensorRT#0 fixed FP16 · CUDA=yes)";
+        assert_eq!(provider_family(fast), provider_family(full));
+        assert!(execution_changed(fast, full));
+        assert!(!execution_changed(old, full));
+        assert!(execution_changed(
+            "TensorrtExecutionProvider (session=TensorRT#0 fixed)",
+            trt
+        ));
+    }
 
     #[test]
     fn provider_family_groups_accelerators_and_cpu_accurately() {

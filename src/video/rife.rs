@@ -8,8 +8,12 @@
 
 use super::{VideoError, VideoFrame, check_cancelled};
 use crate::{
-    inference, models,
-    provider::{self, Config, Plan, Preference, cuda_mem_limit_mib},
+    inference::{
+        self,
+        precision::{self, Shape},
+    },
+    models,
+    provider::{self, Config, Plan, Preference},
 };
 use ort::{ep::CoreML, session::Session, value::TensorRef};
 use std::path::Path;
@@ -25,11 +29,11 @@ const U8_TO_F32: [f32; 256] = {
 };
 
 pub(super) struct RifeSession {
-    session: Session,
+    session: Option<Session>,
     plan: Plan,
     provider: String,
     profiled: bool,
-    model_bytes: Vec<u8>,
+    model: models::Verified,
     width: usize,
     height: usize,
     pad_w: usize,
@@ -37,19 +41,6 @@ pub(super) struct RifeSession {
     input: Vec<f32>,
     last_phase: Option<f32>,
     _profile_dir: tempfile::TempDir,
-}
-
-fn cfg_label(config: Config) -> &'static str {
-    match config {
-        Config::Cpu => "CPU",
-        Config::CoreMl { fixed: true } => "Core ML fixed",
-        Config::CoreMl { fixed: false } => "Core ML dynamic",
-        Config::TensorRt { .. } => "TensorRT",
-        Config::Cuda { .. } => "CUDA",
-        Config::DirectMl { .. } => "DirectML",
-        Config::MiGraphX { .. } => "MIGraphX",
-        Config::OpenVino { .. } => "OpenVINO GPU",
-    }
 }
 
 fn align64(n: usize) -> usize {
@@ -60,20 +51,7 @@ fn rife_config(config: Config) -> Config {
     match config {
         Config::Cpu => Config::Cpu,
         Config::CoreMl { .. } => Config::CoreMl { fixed: true },
-        Config::TensorRt { device, vram_mib } => Config::Cuda {
-            device,
-            fixed: false,
-            mem_limit_mib: cuda_mem_limit_mib(vram_mib),
-        },
-        Config::Cuda {
-            device,
-            mem_limit_mib,
-            ..
-        } => Config::Cuda {
-            device,
-            fixed: false,
-            mem_limit_mib,
-        },
+        Config::TensorRt { .. } | Config::Cuda { .. } => config,
         Config::DirectMl {
             device, discrete, ..
         } => Config::DirectMl {
@@ -128,7 +106,15 @@ fn build_rife_session(
             .commit_from_memory(bytes)?;
         return Ok(session);
     }
-    inference::build_session(bytes, config, profile_dir)
+    inference::build_for_shape(
+        bytes,
+        config,
+        profile_dir,
+        Shape::Rife {
+            width: pad_w,
+            height: pad_h,
+        },
+    )
 }
 
 fn is_scene_cut_or_identical(a: &[u8], b: &[u8]) -> bool {
@@ -263,6 +249,65 @@ fn unpack_rgb(
     });
 }
 
+fn retry(
+    model: &models::Verified,
+    plan: &mut Plan,
+    shape: Shape,
+    stage: &str,
+    reason: &str,
+) -> Result<(), VideoError> {
+    check_cancelled()?;
+    if reason == "Cancelled" {
+        return Err(VideoError::Cancelled);
+    }
+    precision::reject(model, plan.config, shape, reason);
+    if plan.retry(stage, reason).is_none() {
+        return Err(VideoError::Inference(format!(
+            "RIFE {stage} failed: {reason} {}",
+            plan.reason
+        )));
+    }
+    Ok(())
+}
+
+fn open_session(
+    model: &models::Verified,
+    plan: &mut Plan,
+    pad_w: usize,
+    pad_h: usize,
+    dir: &Path,
+) -> Result<(Session, Option<String>), VideoError> {
+    loop {
+        check_cancelled()?;
+        match build_rife_session(&model.bytes, plan.config, pad_w, pad_h, dir).and_then(
+            |mut session| {
+                let evidence = precision::verify_engine(
+                    model,
+                    plan.config,
+                    Shape::Rife {
+                        width: pad_w,
+                        height: pad_h,
+                    },
+                    &mut session,
+                )?;
+                Ok((session, evidence))
+            },
+        ) {
+            Ok(session) => return Ok(session),
+            Err(e) => retry(
+                model,
+                plan,
+                Shape::Rife {
+                    width: pad_w,
+                    height: pad_h,
+                },
+                "initialization",
+                &e.to_string(),
+            )?,
+        }
+    }
+}
+
 impl RifeSession {
     pub(super) fn open(
         path: &Path,
@@ -286,57 +331,44 @@ impl RifeSession {
         // the platform hardware accelerator instead of the small-still CPU fast path.
         let selected =
             provider::capabilities().select(preference, (width.max(256), height.max(256), 60));
-        let preferred_cfg = rife_config(selected.config);
-        let preferred_plan = Plan::new(preferred_cfg, selected.reason.clone());
-
-        let (session, plan) = match build_rife_session(
-            &verified.bytes,
-            preferred_cfg,
-            pad_w,
-            pad_h,
-            profile_dir.path(),
-        ) {
-            Ok(session) => (session, preferred_plan),
-            Err(err) if preferred_cfg != Config::Cpu => {
-                check_cancelled()?;
-                let fallback_note = format!("{} initialization: {err}", cfg_label(preferred_cfg));
-                let session = build_rife_session(
-                    &verified.bytes,
-                    Config::Cpu,
-                    pad_w,
-                    pad_h,
-                    profile_dir.path(),
-                )
-                .map_err(|cpu_err| {
-                    VideoError::Inference(format!(
-                        "RIFE failed on {} ({err}) and CPU fallback ({cpu_err})",
-                        cfg_label(preferred_cfg)
-                    ))
-                })?;
-                (session, Plan::new(Config::Cpu, fallback_note))
-            }
-            Err(err) => {
-                return Err(VideoError::Inference(format!(
-                    "RIFE session initialization failed: {err}"
-                )));
-            }
+        let config = rife_config(selected.config);
+        // Other providers retain the original direct CPU retry. NVIDIA
+        // candidates must first retry with dynamic CUDA FP32 at frame size.
+        let fallbacks = if config == Config::Cpu {
+            vec![]
+        } else {
+            vec![Config::Cpu]
         };
+        let mut plan = Plan::with_fallbacks(config, fallbacks, selected.reason);
+        let shape = Shape::Rife {
+            width: pad_w,
+            height: pad_h,
+        };
+        if let Some(probe) = precision::prepare(&verified, &mut plan, shape, true) {
+            probe
+                .run(&verified, &mut plan)
+                .map_err(|_| VideoError::Cancelled)?;
+        }
+        let (session, evidence) =
+            open_session(&verified, &mut plan, pad_w, pad_h, profile_dir.path())?;
 
         let initial_provider = plan.evidence(
-            if plan.config == Config::Cpu {
-                "CPUExecutionProvider"
-            } else {
-                ""
-            },
+            evidence
+                .as_deref()
+                .unwrap_or(if plan.config == Config::Cpu {
+                    "CPUExecutionProvider"
+                } else {
+                    ""
+                }),
             provider::capabilities(),
         );
 
         Ok(Self {
-            session,
+            session: Some(session),
             plan,
             provider: initial_provider,
-            profiled: false,
-            model_bytes: verified.bytes,
+            profiled: evidence.is_some(),
+            model: verified,
             width: w,
             height: h,
             pad_w,
@@ -351,24 +383,9 @@ impl RifeSession {
         &self.provider
     }
 
-    fn fallback_to_cpu(&mut self, reason: &str) -> Result<(), VideoError> {
-        check_cancelled()?;
-        let note = format!("{} execution: {reason}", cfg_label(self.plan.config));
-        let session = build_rife_session(
-            &self.model_bytes,
-            Config::Cpu,
-            self.pad_w,
-            self.pad_h,
-            self._profile_dir.path(),
-        )
-        .map_err(|e| VideoError::Inference(format!("RIFE CPU fallback failed: {e}")))?;
-        self.session = session;
-        self.plan = Plan::new(Config::Cpu, note);
-        self.profiled = false;
-        self.provider = self
-            .plan
-            .evidence("CPUExecutionProvider", provider::capabilities());
-        Ok(())
+    pub(super) fn executed_provider(&self) -> Option<&str> {
+        // Scene cuts and identical pairs can bypass interpolation for an entire clip.
+        self.last_phase.map(|_| self.provider())
     }
 
     fn run_once(&mut self, out: &mut [u8]) -> Result<(), String> {
@@ -377,43 +394,36 @@ impl RifeSession {
             self.input.as_slice(),
         ))
         .map_err(|e| e.to_string())?;
-        let outputs = self
-            .session
+        let session = self.session.as_mut().ok_or("RIFE session unavailable")?;
+        let outputs = session
             .run(ort::inputs!["input" => tensor])
             .map_err(|e| e.to_string())?;
         let (shape, data) = outputs[0]
             .try_extract_tensor::<f32>()
             .map_err(|e| e.to_string())?;
-        let dims: Vec<usize> = shape.iter().map(|&d| d as usize).collect();
-        if dims.len() != 4
-            || dims[0] != 1
-            || dims[1] != 3
-            || dims[2] < self.height
-            || dims[3] < self.width
-        {
-            return Err(format!(
-                "Unexpected RIFE output shape {dims:?} for input {}x{}",
-                self.width, self.height
-            ));
+        if !precision::valid_rgb(shape, data, self.pad_w, self.pad_h) {
+            return Err("Unexpected RIFE output shape or non-finite pixels".into());
         }
-        let out_h = dims[2];
-        let out_w = dims[3];
-        let plane = out_h * out_w;
+        let plane = self.pad_w * self.pad_h;
         unpack_rgb(
             &data[0..plane],
             &data[plane..2 * plane],
             &data[2 * plane..3 * plane],
             self.width,
             self.height,
-            out_w,
+            self.pad_w,
             out,
         );
         drop(outputs);
         if !self.profiled {
-            self.profiled = true;
-            if let Ok(executed) = inference::providers(&mut self.session) {
+            let executed = inference::providers(session).unwrap_or_default();
+            if !precision::confirms(self.plan.config, &executed) {
+                return Err("Selected NVIDIA provider assigned no kernels".into());
+            }
+            if !executed.is_empty() {
                 self.provider = self.plan.evidence(&executed, provider::capabilities());
             }
+            self.profiled = true;
         }
         Ok(())
     }
@@ -457,16 +467,33 @@ impl RifeSession {
             self.last_phase = Some(p);
         }
 
-        if let Err(err) = self.run_once(out) {
-            check_cancelled()?;
-            if self.plan.config != Config::Cpu {
-                self.fallback_to_cpu(&err)?;
-                self.run_once(out)
-                    .map_err(|cpu_err| VideoError::Inference(format!("RIFE failed: {cpu_err}")))?;
-            } else {
-                return Err(VideoError::Inference(format!("RIFE failed: {err}")));
-            }
+        while let Err(err) = self.run_once(out) {
+            self.session = None;
+            retry(
+                &self.model,
+                &mut self.plan,
+                Shape::Rife {
+                    width: self.pad_w,
+                    height: self.pad_h,
+                },
+                "execution",
+                &err,
+            )?;
+            let (session, evidence) = open_session(
+                &self.model,
+                &mut self.plan,
+                self.pad_w,
+                self.pad_h,
+                self._profile_dir.path(),
+            )?;
+            self.session = Some(session);
+            self.profiled = evidence.is_some();
+            self.provider = self.plan.evidence(
+                evidence.as_deref().unwrap_or_default(),
+                provider::capabilities(),
+            );
         }
+        check_cancelled()?;
         Ok(())
     }
 }
