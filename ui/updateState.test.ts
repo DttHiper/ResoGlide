@@ -31,7 +31,7 @@ const release = {
 	available: { version: "0.0.1", notes: "<script>test</script>" },
 };
 
-test("automatic checks require an enabled, opted-in idle app with no interrupted installation", () => {
+test("automatic checks require a supported idle app with checks enabled and no interrupted installation", () => {
 	const opt = { ...idle, auto_check: true };
 	assert.equal(automatic(idle), false);
 	assert.equal(automatic(opt), true);

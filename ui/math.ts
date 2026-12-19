@@ -68,6 +68,13 @@ export function zoomBy(z: number, delta: number, fitScale: number) {
 		Math.max(0.01, z * Math.exp(clamp(delta, 0.14))),
 	);
 }
+function fallbackReason(raw: string) {
+	return (
+		/([^·(]+assigned no kernels[^·)]*)/.exec(raw)?.[1] ??
+		/fallback:\s*([^)]+)/.exec(raw)?.[1] ??
+		""
+	).trim();
+}
 export function providerName(raw: string, tr: boolean) {
 	if (raw === "retry_cuda")
 		return tr ? "CUDA ile yeniden deneniyor" : "Retrying with CUDA";
@@ -102,20 +109,11 @@ export function providerName(raw: string, tr: boolean) {
 		return active.join(" + ");
 	}
 	if (!cpu) return tr ? "Çalıştırma doğrulanmadı" : "Execution unconfirmed";
-	if (raw.includes("fallback") || raw.includes("no kernels")) {
-		const target = raw.includes("Core ML")
-			? "Core ML"
-			: raw.includes("DirectML")
-				? "DirectML"
-				: raw.includes("MIGraphX")
-					? "MIGraphX"
-					: raw.includes("OpenVINO")
-						? "OpenVINO GPU"
-						: raw.includes("CUDA")
-							? "CUDA"
-							: raw.includes("TensorRT")
-								? "TensorRT"
-								: "GPU";
+	const reason = fallbackReason(raw);
+	if (reason) {
+		const name =
+			/Core ML|DirectML|MIGraphX|OpenVINO|CUDA|TensorRT/.exec(reason)?.[0];
+		const target = name === "OpenVINO" ? "OpenVINO GPU" : name ?? "GPU";
 		return tr ? `CPU · ${target} kullanılamadı` : `CPU · ${target} unavailable`;
 	}
 	return "CPU";
@@ -207,14 +205,11 @@ export function parseProviderEvidence(raw: string, tr: boolean) {
 	const used = providerName(raw, tr);
 	const sessionMatch = /session=([^·)]+)/.exec(raw);
 	const initialized = sessionMatch ? sessionMatch[1].trim() : "";
-	const fallbackMatch = /fallback:\s*([^)]+)/.exec(raw);
-	const noKernelMatch = /([^·(]+assigned no kernels[^·)]*)/.exec(raw);
-	const rawFallback = (
-		fallbackMatch?.[1] ??
-		noKernelMatch?.[1] ??
-		""
-	).trim();
-	const fallback = rawFallback ? explainDiagnosticNote(rawFallback, tr) : "";
+	const rawFallback = fallbackReason(raw);
+	const fallback =
+		rawFallback && raw.split(" (")[0] === "CPUExecutionProvider"
+			? explainDiagnosticNote(rawFallback, tr)
+			: "";
 	return { used, initialized, fallback, rawFallback };
 }
 export function timeline(delays: number[], plays: number, elapsed: number) {

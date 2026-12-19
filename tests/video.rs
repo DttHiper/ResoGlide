@@ -268,6 +268,20 @@ fn malformed_truncated_oversized_and_unicode_paths_are_validated() -> Result<()>
     ));
     assert_eq!(validate_input_file(&big_mp4, &limits)?.0, Container::Mp4);
 
+    // A sparse file exercises 64-bit input lengths without writing gigabytes.
+    #[cfg(unix)]
+    {
+        let size = (4_u64 << 30) + 1;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&big_mp4)?
+            .set_len(size)?;
+        assert_eq!(
+            validate_input_file(&big_mp4, &limits)?,
+            (Container::Mp4, size)
+        );
+    }
+
     // Directory path is rejected.
     assert!(matches!(
         validate_input_file(&nested, &limits),
@@ -931,6 +945,66 @@ fn real_ffmpeg_mp4_mov_webm_roundtrip_if_available() -> Result<()> {
             probed.primary_video.display_width,
             probed.primary_video.display_height
         );
+    }
+
+    if rt.capabilities.can_encode_video("libx265")
+        && rt.capabilities.supports_demuxer(Container::Mkv)
+    {
+        let path = work.join("örnek.MKV");
+        let status = std::process::Command::new(&rt.ffmpeg_path)
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=64x48:r=24",
+                "-frames:v",
+                "6",
+                "-c:v",
+                "libx265",
+                "-x265-params",
+                "log-level=error:pools=1",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&path)
+            .status()?;
+        assert!(status.success());
+        let meta = inspect_video(&rt, &path, &limits)?;
+        assert_eq!(meta.container, Container::Mkv);
+        assert_eq!(meta.primary_video.codec_name, "hevc");
+        assert!(!rt.capabilities.supports_muxer(meta.container));
+        let mut decoder = FfmpegFrameDecoder::open(&rt, &path, stream::DecodeConfig::default())?;
+        while decoder.next_frame()?.is_some() {}
+        assert_eq!(decoder.finish_decode()?.frames_decoded, 6);
+        eprintln!("  PASS MKV input (HEVC, decoded=6/6)");
+        if rt.capabilities.can_encode_video("libx264") {
+            // Model an episode longer than the in-memory packet window.
+            let workspace = video::VideoWorkspace::open_or_create(work.join("jobs"))?;
+            let mut options = video::VideoEnhanceOptions::default();
+            options.limits.max_buffered_timestamps = 3;
+            let result = video::run_checkpointed_pipeline(
+                &rt,
+                &workspace,
+                &path,
+                &work.join("interpolated.mp4"),
+                &mut video::IdentityProcessor,
+                &options,
+                &video::RecoveryOptions {
+                    interpolation: Some(video::FrameRateEnhancement::Target(
+                        Rational::new(48, 1).unwrap(),
+                    )),
+                    ..Default::default()
+                },
+                |_| {},
+            )?;
+            assert_eq!(result.encode.frames_encoded, 12);
+            eprintln!("  PASS MKV input to MP4 (24 → 48 FPS)");
+        }
+    } else {
+        eprintln!("  SKIP MKV input (requires libx265 and Matroska)");
     }
 
     // Corrupted truncated MP4 must fail real ffprobe inspection cleanly.

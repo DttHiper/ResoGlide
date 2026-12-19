@@ -258,6 +258,7 @@ pub fn is_audio_codec_copy_compatible(container: Container, codec_name: &str) ->
                 | "pcm_f32be"
                 | "pcm_u8"
         ),
+        Container::Mkv => false,
         Container::Webm => matches!(codec.as_str(), "opus" | "vorbis"),
     }
 }
@@ -373,6 +374,9 @@ fn select_transcode_action(
     let lossless_src = is_lossless_audio_codec(source_codec);
 
     match container {
+        Container::Mkv => Err(VideoError::UnsupportedOutputFormat(
+            "MKV is supported only as input".into(),
+        )),
         Container::Webm => {
             if channels > 8 {
                 return Err(VideoError::UnsupportedAudio(format!(

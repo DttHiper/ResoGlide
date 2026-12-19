@@ -16,7 +16,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/lisans-Kaynak%20Eri%C5%9Filebilir-2563EB?style=flat" alt="Lisans: Kaynak Erişilebilir" /></a>
   <img src="https://img.shields.io/badge/Tauri-2-24C8DB?style=flat&logo=tauri&logoColor=white" alt="Tauri 2" />
   <img src="https://img.shields.io/badge/Rust-1.100-B7410E?style=flat&logo=rust&logoColor=white" alt="Rust 1.100" />
-  <img src="https://img.shields.io/badge/gizlilik-%25100%20%C3%A7evrimd%C4%B1%C5%9F%C4%B1-0EA5E9?style=flat" alt="%100 Çevrimdışı" />
+  <img src="https://img.shields.io/badge/gizlilik-yerel%20i%C5%9Fleme-0EA5E9?style=flat" alt="Yerel işleme" />
 </p>
 
 <p align="center">
@@ -31,9 +31,9 @@
 
 **ResoGlide**, görselleri, animasyonları ve videoları bilgisayarınızda çevrimdışı olarak iyileştirebileceğiniz ücretsiz bir masaüstü uygulamasıdır. **Tauri 2, React, TypeScript ve Rust** ile geliştirilen uygulamanın kaynak kodu incelemeye açıktır.
 
-- **Hesap gerekmez.** ResoGlide telemetri verisi toplamaz, dosyalarınızı buluta göndermez ve izniniz olmadan indirme yapmaz.
+- **Hesap gerekmez.** ResoGlide telemetri verisi toplamaz, dosyalarınızı buluta göndermez ve model, GPU çalışma zamanı veya güncelleme indirmeden önce onayınızı ister.
 - **Durağan görseller ve animasyonlar** — PNG, JPEG, 24 bit BMP, GIF ve WebP (durağan veya hareketli) dosyalarını işleyebilirsiniz. Kaydırıcıyla önceki ve sonraki hâllerini karşılaştırabilir veya en fazla 100 dosyayı sıraya alabilirsiniz. İşlem sırası ve geçmişi bilgisayarınızda saklanır.
-- **Video çalışma alanı** — MP4, MOV ve WebM videolarını 2× veya 4× büyütebilir, **RIFE v4.25 Lite** ile ara kare üreterek kare hızını 120 FPS’ye kadar çıkarabilirsiniz (CFR ve VFR). Gerekirse CPU üzerinde hareket telafisi kullanılır. Ses korunur ve beklenmedik kesintilerden sonra kayıpsız kontrol noktalarından devam edebilirsiniz. VideoToolbox, NVDEC/NVENC, QSV, AMF ve VA-API desteği donanımınıza bağlıdır.
+- **Video çalışma alanı** — MP4, MOV, WebM ve MKV videolarını 2× veya 4× büyütebilir, **RIFE v4.25 Lite** ile ara kare üreterek kare hızını 120 FPS’ye kadar çıkarabilirsiniz (CFR ve VFR). Gerekirse CPU üzerinde hareket telafisi kullanılır. Ses korunur ve beklenmedik kesintilerden sonra kayıpsız kontrol noktalarından devam edebilirsiniz. VideoToolbox, NVDEC/NVENC, QSV, AMF ve VA-API desteği donanımınıza bağlıdır.
 - **Yapay zekâ modelleri** — Çözünürlüğü artırmak için üç FP32 Real-ESRGAN ONNX modeli (`x4plus Anime 6B`, `x2plus`, `x4plus`), videolarda ara kare üretmek için **RIFE v4.25 Lite** (`rife_v4.25_lite.onnx`) kullanılır.
 - **Donanım hızlandırma** — **Otomatik**, **GPU + CPU** ve **Yalnızca CPU** modları arasında seçim yapabilirsiniz. ResoGlide, sisteminize bağlı olarak Core ML, TensorRT/CUDA, DirectML, MIGraphX veya OpenVINO kullanabilir.
 
@@ -63,22 +63,22 @@ macOS sürümü henüz Apple’ın güvenlik denetiminden (notarization) geçmed
 ### Modeller ve video araçları
 
 - **Modeller** — **Modelleri yönet** ekranından çözünürlüğü artırmak için bir Real-ESRGAN modeli, ara kare üretmek için **RIFE v4.25 Lite** modelini indirin. Elinizdeki modelleri çevrimdışı olarak da içe aktarabilirsiniz. ResoGlide her modelin dosya boyutunu ve SHA-256 değerini doğrular. Modeller kurulum paketine dahil değildir.
-- **Video işleme** — `ffmpeg` ve `ffprobe` araçlarının aynı sürümünü (6.0 veya üzeri) kurun. **Ayarlar → Bağımlılık kurulumu** ekranından kurulumu denetleyebilir veya `ffmpeg` dosyasını elle seçebilirsiniz. `--enable-nonfree` seçeneğiyle derlenen sürümler desteklenmez. Görselleri ve animasyonları FFmpeg olmadan da işleyebilirsiniz.
+- **Video işleme** — `ffmpeg` ve `ffprobe` araçlarının aynı sürümünü (6.0 veya üzeri) kurun. Windows veya Linux için [FFmpeg Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases) sayfasından sürüm numaralı bir `win64` veya `linux64` arşivi seçin. Apple Silicon’da [Homebrew](https://formulae.brew.sh/formula/ffmpeg) kullanın. **Ayarlar → Bağımlılık kurulumu** ekranından kurulumu denetleyebilir veya `ffmpeg` dosyasını elle seçebilirsiniz. `--enable-nonfree` seçeneğiyle derlenen sürümler desteklenmez. Görselleri ve animasyonları FFmpeg olmadan da işleyebilirsiniz.
 
 ### GPU ile donanım hızlandırma
 
-ResoGlide, **Otomatik** modda uyumlu bir ekran kartı varsa onu kullanır. Gerektiğinde CPU’ya geçer. Hangi işlemcinin kullanıldığını **Teknik ayrıntılar** bölümünde görebilirsiniz.
+ResoGlide, **Otomatik** modda uyumlu bir ekran kartı varsa onu kullanır. Gerektiğinde CPU’ya geçer. Durum çubuğu, CPU’ya geçiş dahil, yapay zekâ işlemini hangi işlemcinin yürüttüğünü gösterir. Video çözme ve kodlama farklı donanımlar kullanabilir. Bunları ayrı ayrı görmek için durum çubuğunu açın.
 
 - **macOS (Apple Silicon)** — Core ML için ek kurulum gerekmez.
 - **Windows (x64)** — Kurulum paketi ONNX Runtime DirectML 1.23.0 ve DirectML 1.15.4 içerir. Uyumlu NVIDIA, AMD ve Intel ekran kartları için ek bir GPU paketi indirmeniz gerekmez. Sistemde DirectX 12 destekli bir sürücü ve Visual C++ v14 çalışma zamanının x64 sürümü bulunmalıdır.
 - **Linux (x64)** — `.deb` ve `.rpm` paketleri ONNX Runtime 1.23.2’nin CPU sürümünü içerir. GPU desteğini isterseniz sonradan etkinleştirebilirsiniz.
 
-Windows ve Linux’ta diğer seçeneklere **Ayarlar → Bağımlılık kurulumu → GPU Çalışma Zamanı** bölümünden ulaşabilirsiniz.
+Windows ve Linux’ta **Ayarlar** ve işlemci paneli yüklü çalışma zamanını gösterir. GPU seçeneklerini yönetmek için **NVIDIA CUDA** düğmesine tıklayın. CUDA zaten etkinse düğmenin adı **GPU ayarları** olur. Paneli açtığınızda indirme başlamaz.
 
 - **NVIDIA (Windows ve Linux)** — Sisteminizde CUDA 12 ve cuDNN 9 kuruluysa **CUDA çalışma zamanını indir** seçeneğine tıklayın. ResoGlide [resmî ONNX Runtime GPU 1.23.2 paketini](https://github.com/microsoft/onnxruntime/releases/tag/v1.23.2) indirir, ardından arşivin ve içindeki dosyaların SHA-256 değerlerini doğrular.
 - **AMD ve Intel (Linux)** — Önce ekran kartınıza uygun ROCm/HIP veya Intel GPU kitaplıklarını kurun. Sistemdeki bir paketi çevrimdışı kullanmak için **AMD MIGraphX bağla** veya **Intel OpenVINO bağla** seçeneğine tıklayın. MIGraphX veya OpenVINO desteğiyle derlenmiş `libonnxruntime.so.1.23.x` kitaplığını seçin. Intel ekran kartlarında `libonnxruntime_providers_openvino_plugin.so` eklentisini de kullanabilirsiniz. Dosya root kullanıcısına ait olmalı ve sistemin kitaplık dizinlerinden birinde veya `/opt` altında bulunmalıdır. Sistem güncellemesi bu dosyaları değiştirirse kitaplığı yeniden bağlayın.
 
-Değişikliğin geçerli olması için ResoGlide’ı kapatıp yeniden açın. **Varsayılana dön** seçeneğiyle Windows’ta DirectML’e, Linux’ta CPU’ya dönebilirsiniz. ResoGlide doğrulanmış CUDA dosyalarını çevrimdışı kullanım için saklar.
+Değişikliğin geçerli olması için ResoGlide’ı kapatıp yeniden açın. Geri dönmek için Windows’ta **DirectML’e geç**, Linux’ta **Varsayılan CPU’ya dön** seçeneğine tıklayın. ResoGlide doğrulanmış CUDA dosyalarını çevrimdışı kullanım için saklar.
 
 ## Hızlı başlangıç (geliştirme)
 
@@ -97,8 +97,10 @@ Geliştirme sürümlerinde ResoGlide, ONNX Runtime kitaplığını (`libonnxrunt
 
 - **Durağan görseller** — Girdi en fazla 64 MiB ve 9 MP. Çıktı en fazla 36 MP ve kenar başına 16.383 piksel. PNG (Hızlı/Dengeli/Yüksek), JPEG (kalite 50–100), kayıpsız WebP ve 24 bit BMP. İsteğe bağlı gürültü azaltma ve özel çıktı boyutları.
 - **Animasyonlar (GIF ve hareketli WebP)** — Eşzamanlı oynatma, sarma ve karşılaştırma yakınlaştırması. En fazla 64 MiB girdi, 600 kare, tur başına 10 dakika, kare başına 9 MP, geçici diskte 512 MiB çözülmüş veri ve 256 MiB kodlanmış çıktı.
+- **Video** — 8 bit SDR videolarda sabit girdi dosyası boyutu sınırı yoktur. Süre (2 saat), kare sayısı (500.000), çözünürlük, bellek ve disk alanı kontrolleri geçerlidir. MP4, MOV veya WebM olarak kaydedebilirsiniz. Önizleme, sistemdeki WebView ve kodek desteğine bağlıdır. Ses kaydırıcısı ve sessize alma düğmesi yalnızca önizlemeyi etkiler.
+- **Görünüm** — **Ayarlar → Tema** altında **Sistem**, **Açık** veya **Koyu** seçeneğini belirleyin. ResoGlide seçiminizi bu cihazda hatırlar.
 - **Toplu kuyruk ve geçmiş** — Ortak veya dosya bazlı ayarlarla 100 dosyaya kadar kuyruk, çakışmasız dosya adlandırma, yerel kuyruk kurtarma ve yapılandırılabilir yerel geçmiş (25 / 100 / 500 kayıt, hiçbir zaman eşitlenmez).
-- **Güncellemeler** — macOS ve Windows’ta güncellemeleri **Ayarlar** ekranından denetleyebilirsiniz. ResoGlide, kurulumdan önce paketin Minisign imzasını doğrular ve imzadaki sürüm numarasının `latest.json` ile eşleştiğini kontrol eder. Linux’ta güncel `.deb` veya `.rpm` paketini paket yöneticinizle kurun.
+- **Güncellemeler** — Yeni macOS ve Windows kurulumlarında ResoGlide açılışta GitHub Releases üzerinden güncellemeleri denetler. **Ayarlar → Açılışta otomatik denetle** seçeneğini kapatabilirsiniz. Sürüm yükseltirken tercihiniz korunur. İndirme ve kurulum için onayınız gerekir. ResoGlide, kurulumdan önce paketin Minisign imzasını doğrular ve imzadaki sürüm numarasının `latest.json` ile eşleştiğini kontrol eder. Linux’ta güncel `.deb` veya `.rpm` paketini paket yöneticinizle kurun.
 
 ## Lisans
 

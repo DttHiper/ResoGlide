@@ -703,14 +703,6 @@ fn is_valid_sha256(s: &str) -> bool {
 
 // --- JSON serialization helpers ---
 
-fn container_to_str(c: Container) -> &'static str {
-    match c {
-        Container::Mp4 => "mp4",
-        Container::Mov => "mov",
-        Container::Webm => "webm",
-    }
-}
-
 fn container_from_str(s: &str) -> Result<Container, VideoError> {
     Container::from_extension(s).ok_or_else(|| {
         VideoError::CorruptCheckpoint(format!("Unknown container '{s}' in manifest"))
@@ -850,10 +842,7 @@ fn source_to_json(s: &SourceIdentity) -> Value {
         s.modified_unix_ms.map(Value::from).unwrap_or(Value::Null),
     );
     m.insert("sha256".into(), Value::from(s.sha256.clone()));
-    m.insert(
-        "container".into(),
-        Value::from(container_to_str(s.container)),
-    );
+    m.insert("container".into(), Value::from(s.container.extension()));
     m.insert(
         "primary_video_stream_index".into(),
         Value::from(s.primary_video_stream_index as u64),
@@ -1029,10 +1018,7 @@ fn output_to_json(o_cfg: &OutputConfig) -> Value {
         "output_path".into(),
         Value::from(o_cfg.output_path.to_string_lossy().as_ref()),
     );
-    m.insert(
-        "container".into(),
-        Value::from(container_to_str(o_cfg.container)),
-    );
+    m.insert("container".into(), Value::from(o_cfg.container.extension()));
     m.insert("video_codec".into(), Value::from(o_cfg.video_codec.clone()));
     m.insert(
         "video_encoder".into(),

@@ -609,6 +609,21 @@ summary {
 .playback span {
 	white-space: nowrap;
 }
+.clip-volume {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+}
+.clip-volume input {
+	flex: none;
+	width: clamp(64px, 8vw, 96px);
+	height: 24px;
+}
+.clip-volume span {
+	width: 5ch;
+	text-align: end;
+	color: var(--sub);
+}
 .playback [role="alert"] {
 	flex-basis: 100%;
 	overflow-wrap: anywhere;

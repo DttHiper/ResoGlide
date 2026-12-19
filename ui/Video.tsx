@@ -182,6 +182,7 @@ export function useClip(
 		b = useRef<HTMLVideoElement>(null);
 	const [playing, play] = useState(false),
 		[muted, mute] = useState(true),
+		[volume, setVolume] = useState(100),
 		[time, seek] = useState(0),
 		[end, duration] = useState(0),
 		[failed, fail] = useState(false),
@@ -209,6 +210,9 @@ export function useClip(
 		return () => clearInterval(timer);
 	}, [playing, after, noCompare]);
 	const [blocked, setBlocked] = useState(false);
+	const level = muted ? 0 : volume;
+	const percent = t(`${level}%`, `%${level}`);
+	const sound = muted ? t("Unmute", "Sesi aç") : t("Mute", "Sesi kapat");
 	const compare = !!after && !noCompare && !failed;
 	const picture = (
 		<>
@@ -309,15 +313,34 @@ export function useClip(
 					<span>
 						{clock(time)} / {clock(end)}
 					</span>
-					<button
-						type="button"
-						aria-label={
-							muted ? t("Unmute", "Sesi aç") : t("Mute", "Sesi kapat")
-						}
-						onClick={() => mute(!muted)}
-					>
-						{muted ? <VolumeX /> : <Volume2 />}
-					</button>
+					<div className="clip-volume">
+						<button
+							type="button"
+							aria-label={sound}
+							title={sound}
+							onClick={() => mute(!muted)}
+						>
+							{muted ? <VolumeX /> : <Volume2 />}
+						</button>
+						<input
+							type="range"
+							aria-label={t("Preview volume", "Önizleme ses düzeyi")}
+							aria-valuetext={percent}
+							min={0}
+							max={100}
+							step={1}
+							value={level}
+							onChange={(e) => {
+								const next = e.currentTarget.valueAsNumber;
+								if (next > 0) {
+									if (a.current) a.current.volume = next / 100;
+									setVolume(next);
+								}
+								mute(next === 0);
+							}}
+						/>
+						<span aria-hidden="true">{percent}</span>
+					</div>
 					{blocked && (
 						<div role="alert">
 							{t(

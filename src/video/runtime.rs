@@ -248,7 +248,7 @@ impl CodecCapabilities {
     }
 
     pub fn supports_muxer(&self, container: Container) -> bool {
-        self.muxers.contains(container.muxer_name())
+        Container::OUTPUTS.contains(&container) && self.muxers.contains(container.muxer_name())
     }
 
     pub fn supports_demuxer(&self, container: Container) -> bool {
@@ -256,6 +256,7 @@ impl CodecCapabilities {
             Container::Mp4 | Container::Mov => {
                 self.demuxers.contains("mov") || self.demuxers.contains("mp4")
             }
+            Container::Mkv => self.demuxers.contains("matroska"),
             Container::Webm => self.demuxers.contains("matroska") || self.demuxers.contains("webm"),
         }
     }
@@ -397,6 +398,7 @@ impl CodecCapabilities {
                     ]
                 }
             }
+            Container::Mkv => &[],
             Container::Webm => &[
                 (
                     "vp9",
@@ -439,7 +441,7 @@ impl CodecCapabilities {
     /// Returns verified baseline profiles for every container supported by this
     /// FFmpeg build.
     pub fn available_baseline_profiles(&self, prefer_lgpl: bool) -> Vec<EncodingProfile> {
-        Container::ALL
+        Container::OUTPUTS
             .into_iter()
             .filter_map(|c| self.baseline_profile(c, prefer_lgpl).ok())
             .collect()

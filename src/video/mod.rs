@@ -224,24 +224,27 @@ pub enum Container {
     Mp4,
     Mov,
     Webm,
+    /// Matroska is supported for input only.
+    Mkv,
 }
 
 impl Container {
-    pub const ALL: [Self; 3] = [Self::Mp4, Self::Mov, Self::Webm];
+    pub const ALL: [Self; 4] = [Self::Mp4, Self::Mov, Self::Webm, Self::Mkv];
+    pub const OUTPUTS: [Self; 3] = [Self::Mp4, Self::Mov, Self::Webm];
 
     pub const fn extension(self) -> &'static str {
         match self {
             Self::Mp4 => "mp4",
             Self::Mov => "mov",
             Self::Webm => "webm",
+            Self::Mkv => "mkv",
         }
     }
 
     pub const fn muxer_name(self) -> &'static str {
         match self {
-            Self::Mp4 => "mp4",
-            Self::Mov => "mov",
-            Self::Webm => "webm",
+            Self::Mkv => "matroska",
+            _ => self.extension(),
         }
     }
 
@@ -250,6 +253,7 @@ impl Container {
             Self::Mp4 => "MP4",
             Self::Mov => "MOV",
             Self::Webm => "WebM",
+            Self::Mkv => "Matroska",
         }
     }
 
@@ -263,6 +267,7 @@ impl Container {
             "mp4" | "m4v" => Some(Self::Mp4),
             "mov" => Some(Self::Mov),
             "webm" => Some(Self::Webm),
+            "mkv" => Some(Self::Mkv),
             _ => None,
         }
     }
@@ -491,7 +496,7 @@ pub struct VideoLimits {
 impl Default for VideoLimits {
     fn default() -> Self {
         Self {
-            max_input_bytes: 4 << 30,        // 4 GiB input file cap
+            max_input_bytes: u64::MAX,       // No default video input size cap
             max_width: 7680,                 // up to 8K side (bounded by max_frame_pixels)
             max_height: 7680,                // up to 8K side
             max_frame_pixels: 36_000_000,    // aligns with still::MAX_OUTPUT (36 MP)

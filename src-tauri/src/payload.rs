@@ -238,7 +238,7 @@ fn check_common(rt: FfmpegRuntime, version: &str, dir: &Path) -> Result<FfmpegRu
     if rt.ffmpeg_version.raw != version
         || rt.ffprobe_version.raw != version
         || !caps.supports_nut_transport()
-        || resoglide_core::video::Container::ALL
+        || resoglide_core::video::Container::OUTPUTS
             .into_iter()
             .any(|c| !caps.supports_demuxer(c) || !caps.supports_muxer(c))
         || [

@@ -109,7 +109,7 @@ async fn open_image(
                 .add_filter(
                     "Media",
                     &[
-                        "png", "jpg", "jpeg", "webp", "gif", "bmp", "mp4", "mov", "webm",
+                        "png", "jpg", "jpeg", "webp", "gif", "bmp", "mp4", "mov", "webm", "mkv",
                     ],
                 )
                 .blocking_pick_files()
@@ -204,6 +204,7 @@ async fn frame_pair(app: AppHandle, index: usize, compare: bool) -> Reply<Respon
 
 #[derive(Serialize)]
 struct HardwareStatus {
+    gpu: Option<gpu::Status>,
     detected_devices: Vec<String>,
     available_providers: Vec<String>,
     accelerator_ready: bool,
@@ -218,6 +219,7 @@ async fn hardware_status(app: AppHandle) -> HardwareStatus {
         let runtime_error = assets::init(&app).err();
         let s = resoglide_core::provider::hardware_summary(runtime_error.as_deref());
         HardwareStatus {
+            gpu: gpu::status(&app),
             detected_devices: s.detected_devices,
             available_providers: s.available_providers,
             accelerator_ready: s.accelerator_ready,
@@ -228,6 +230,7 @@ async fn hardware_status(app: AppHandle) -> HardwareStatus {
     })
     .await
     .unwrap_or_else(|_| HardwareStatus {
+        gpu: None,
         detected_devices: vec![],
         available_providers: vec![],
         accelerator_ready: false,

@@ -2,6 +2,12 @@
 
 Official targets are **macOS Apple Silicon (arm64)**, **Windows x64**, and **Linux x64**.
 
+## v1.2.0
+
+- MKV input, streaming video without a fixed input file size cap, and independent preview volume.
+- Saved theme selection and GPU controls in Settings, execution provider in the status bar, and FFmpeg Builds links on Windows and Linux.
+- Startup update checks enabled by default for new macOS and Windows installations. Existing preferences are preserved.
+
 ## v1.1.0
 
 - Windows x64 includes DirectML for compatible NVIDIA, AMD and Intel GPUs. Linux x64 keeps CPU ONNX Runtime. Apple Silicon continues to use Core ML.

@@ -52,6 +52,31 @@ header button[aria-expanded="true"] {
 	height: 16px;
 	margin: 0;
 }
+.updates select {
+	width: 52%;
+	margin: 0;
+}
+.update-heading {
+	border-top: 1px solid var(--line);
+	padding-top: 12px;
+}
+.gpu-choice {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 4px 8px;
+}
+aside .gpu-choice {
+	font-size: 13px;
+	margin-top: 8px;
+}
+.gpu-choice button {
+	font-size: 13px;
+	color: var(--accent);
+	border-color: var(--line);
+	padding-inline: 8px;
+}
 .update-date,
 .updates p,
 .updates [role="status"] {

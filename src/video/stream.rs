@@ -1610,6 +1610,7 @@ impl FfmpegFrameEncoder {
                 let (count, last_duration) = super::probe::visit_pts(
                     &self.runtime,
                     temp_file.path(),
+                    v.index,
                     &self.config.limits,
                     |n, pts| {
                         if let Some(actual) = actual_hash.as_mut() {

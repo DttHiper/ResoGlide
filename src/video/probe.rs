@@ -160,24 +160,21 @@ pub struct PacketTiming {
 pub fn detect_container_signature(header: &[u8], path: &Path) -> Result<Container, VideoError> {
     if header.len() < 12 {
         return Err(VideoError::InvalidInput(format!(
-            "File is too short ({} bytes) to be a valid MP4, MOV or WebM container",
+            "File is too short ({} bytes) to be a valid MP4, MOV, WebM or MKV container",
             header.len()
         )));
     }
 
-    // WebM / EBML magic header: 0x1A 0x45 0xDF 0xA3
-    if header[0..4] == [0x1A, 0x45, 0xDF, 0xA3] {
-        if contains_subslice(header, b"webm") {
+    // Check the EBML DocType element, not a codec tag or title in the payload.
+    if header.starts_with(b"\x1a\x45\xdf\xa3") {
+        if contains_subslice(header, b"\x42\x82\x88matroska") {
+            return Ok(Container::Mkv);
+        }
+        if contains_subslice(header, b"\x42\x82\x84webm") {
             return Ok(Container::Webm);
         }
-        if contains_subslice(header, b"matroska") {
-            return Err(VideoError::UnsupportedContainer(
-                "Matroska (.mkv) is not in the M4.1 container baseline; use MP4, MOV or WebM"
-                    .into(),
-            ));
-        }
         return Err(VideoError::InvalidInput(
-            "EBML header lacks a valid WebM DocType signature".into(),
+            "Expected a WebM or Matroska EBML DocType".into(),
         ));
     }
 
@@ -219,7 +216,7 @@ pub fn detect_container_signature(header: &[u8], path: &Path) -> Result<Containe
     }
 
     Err(VideoError::UnsupportedContainer(
-        "Unrecognized file signature; expected MP4, MOV or WebM video".into(),
+        "Unrecognized file signature; expected MP4, MOV, WebM or MKV video".into(),
     ))
 }
 
@@ -428,12 +425,14 @@ fn reconcile_container(
     let lower = format_name.to_ascii_lowercase();
     let tokens: Vec<&str> = lower.split(',').map(str::trim).collect();
     match detected {
-        Container::Webm => {
-            if tokens.iter().any(|t| *t == "webm" || *t == "matroska") {
-                Ok(Container::Webm)
+        Container::Webm | Container::Mkv => {
+            if tokens.contains(&"matroska")
+                || (detected == Container::Webm && tokens.contains(&"webm"))
+            {
+                Ok(detected)
             } else {
                 Err(VideoError::UnsupportedContainer(format!(
-                    "Container mismatch: WebM signature vs ffprobe format '{format_name}'"
+                    "Container mismatch: {detected} signature vs ffprobe format '{format_name}'"
                 )))
             }
         }
@@ -1155,6 +1154,7 @@ fn classify_pts_deltas(timestamps: &[FrameTimestamp]) -> FrameRateMode {
 pub(super) fn visit_pts(
     runtime: &FfmpegRuntime,
     path: &Path,
+    stream_index: usize,
     limits: &VideoLimits,
     mut visit: impl FnMut(u64, i64) -> Result<(), VideoError>,
 ) -> Result<(u64, Option<i64>), VideoError> {
@@ -1171,7 +1171,7 @@ pub(super) fn visit_pts(
             "-protocol_whitelist",
             "file",
             "-select_streams",
-            "v:0",
+            &stream_index.to_string(),
             "-show_entries",
             "frame=pts,duration,pkt_duration",
             "-of",
@@ -1207,6 +1207,11 @@ pub(super) fn visit_pts(
         let pts = value.parse::<i64>().map_err(|_| fail())?;
         if previous.is_some_and(|p| pts <= p) {
             return Err(fail());
+        }
+        if n >= limits.max_frames {
+            return Err(VideoError::LimitExceeded(
+                "Video frame limit exceeded".into(),
+            ));
         }
         visit(n, pts)?;
         last_duration = line
@@ -1307,10 +1312,19 @@ mod tests {
 
         let mut mkv = vec![0x1A, 0x45, 0xDF, 0xA3, 0x9F, 0x42, 0x82, 0x88];
         mkv.extend_from_slice(b"matroska\x42\x87");
-        assert!(matches!(
-            detect_container_signature(&mkv, Path::new("clip.mkv")),
-            Err(VideoError::UnsupportedContainer(_))
-        ));
+        mkv.extend_from_slice(b"webm");
+        let detected = detect_container_signature(&mkv, Path::new("clip.MKV")).unwrap();
+        assert_eq!(detected.extension(), "mkv");
+        assert_eq!(Container::from_extension("MKV"), Some(detected));
+        assert_eq!(
+            reconcile_container(detected, "matroska,webm", None).unwrap(),
+            detected
+        );
+        assert!(reconcile_container(detected, "mp4", None).is_err());
+        assert!(
+            detect_container_signature(b"\x1a\x45\xdf\xa3no type matroska", Path::new("fake.mkv"))
+                .is_err()
+        );
 
         assert!(matches!(
             detect_container_signature(b"\x89PNG\r\n\x1a\n00000000", Path::new("fake.mp4")),

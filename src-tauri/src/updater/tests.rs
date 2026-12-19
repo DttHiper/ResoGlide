@@ -1096,8 +1096,22 @@ fn unavailable_endpoints_and_offline_behavior() {
     reconcile_startup(app.handle());
     let snap = build_snapshot(app.handle()).unwrap();
     assert!(!snap.configured);
-    assert!(!snap.auto_check);
     assert_eq!(snap.phase, UpdatePhase::Disabled);
+}
+
+#[test]
+fn fresh_installs_check_at_launch_and_upgrades_preserve_opt_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = UpdateStore(tmp.path().join("updates"));
+    let first = Version::new(1, 0, 0);
+    assert!(store.reconcile_startup(&first).unwrap().auto_check);
+    store.update(|s| s.auto_check = false).unwrap();
+    assert!(
+        !store
+            .reconcile_startup(&Version::new(1, 1, 0))
+            .unwrap()
+            .auto_check
+    );
 }
 
 #[test]

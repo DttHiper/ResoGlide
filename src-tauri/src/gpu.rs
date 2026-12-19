@@ -47,6 +47,7 @@ enum Selection {
 
 #[derive(Serialize)]
 pub struct Status {
+    windows: bool,
     active: Option<Kind>,
     selected: Kind,
     restart: bool,
@@ -174,6 +175,7 @@ pub fn status(app: &AppHandle) -> Option<Status> {
     };
     let next = saved.unwrap_or_default();
     Some(Status {
+        windows: cfg!(windows),
         active: active.map(|(s, _)| s.kind()),
         selected: next.kind(),
         restart: active.is_some_and(|(s, _)| *s != next) && issue.is_none(),

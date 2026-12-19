@@ -1081,7 +1081,7 @@ impl Default for PersistedUpdateState {
     fn default() -> Self {
         Self {
             schema_version: STATE_SCHEMA_VERSION,
-            auto_check: false,
+            auto_check: true,
             highest_installed_version: None,
             pending_install: None,
             interrupted_install: None,

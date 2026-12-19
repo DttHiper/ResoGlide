@@ -255,13 +255,12 @@ pub async fn installation_guide(runtime: Option<bool>) -> Reply<()> {
     tauri::async_runtime::spawn_blocking(move || {
         #[cfg(target_os = "macos")]
         let (program, url) = ("/usr/bin/open", "https://formulae.brew.sh/formula/ffmpeg");
+        #[cfg(any(windows, target_os = "linux"))]
+        let url = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases";
         #[cfg(target_os = "linux")]
-        let (program, url) = ("/usr/bin/xdg-open", "https://ffmpeg.org/download.html");
+        let program = "/usr/bin/xdg-open";
         #[cfg(windows)]
-        let (program, url) = (
-            r"C:\Windows\explorer.exe",
-            "https://ffmpeg.org/download.html",
-        );
+        let program = r"C:\Windows\explorer.exe";
         let url = if runtime == Some(true) {
             "https://github.com/microsoft/onnxruntime/releases/tag/v1.23.2"
         } else {

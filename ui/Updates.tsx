@@ -2,6 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Settings, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { GpuStatus } from "./setupState";
+import { GpuChoice } from "./GpuRuntime";
 import {
 	automatic,
 	busyMessage,
@@ -149,6 +151,9 @@ function useUpdates(open: boolean) {
 
 export function Updates({
 	setup,
+	gpu,
+	theme,
+	setTheme,
 	tr,
 	busy,
 	queued,
@@ -156,7 +161,10 @@ export function Updates({
 	tr: boolean;
 	busy: boolean;
 	queued: boolean;
-	setup: () => void;
+	setup: (section: "general" | "gpu") => void;
+	gpu?: GpuStatus | null;
+	theme: number;
+	setTheme: (value: number) => void;
 }) {
 	const t = (en: string, turkish: string) => (tr ? turkish : en);
 	const [open, setOpen] = useState(false);
@@ -172,6 +180,7 @@ export function Updates({
 		refresh,
 	} = useUpdates(open);
 	const title = t("App updates", "Uygulama güncellemeleri");
+	const setupBusy = busy || (!!pending && pending !== "check_for_updates");
 	const blocked =
 		s?.busy_reason || (queued ? "pending_queue" : busy ? "workspace" : "");
 	const action = s && nextAction(s, !!blocked);
@@ -268,7 +277,7 @@ export function Updates({
 				aria-labelledby="updates-title"
 			>
 				<div className="update-line">
-					<h3 id="updates-title">{title}</h3>
+					<h3 id="updates-title">{t("Settings", "Ayarlar")}</h3>
 					<button
 						type="button"
 						aria-label={t("Close", "Kapat")}
@@ -277,16 +286,41 @@ export function Updates({
 						<X aria-hidden="true" />
 					</button>
 				</div>
+				<div className="update-line">
+					<label htmlFor="theme">{t("Theme", "Tema")}</label>
+					<select
+						id="theme"
+						value={theme}
+						onChange={(e) => setTheme(Number(e.currentTarget.value))}
+					>
+						<option value="0">{t("System", "Sistem")}</option>
+						<option value="1">{t("Light", "Açık")}</option>
+						<option value="2">{t("Dark", "Koyu")}</option>
+					</select>
+				</div>
+				{gpu && (
+					<GpuChoice
+						tr={tr}
+						status={gpu}
+						disabled={setupBusy}
+						open={() => {
+							close();
+							setup("gpu");
+						}}
+					/>
+				)}
 				<button
 					type="button"
-					disabled={busy || !!pending}
+					aria-haspopup="dialog"
+					disabled={setupBusy}
 					onClick={() => {
 						close();
-						setup();
+						setup("general");
 					}}
 				>
 					{t("Dependency setup", "Bağımlılık kurulumu")}
 				</button>
+				<h3 className="update-heading">{title}</h3>
 				{s && (
 					<>
 						<div className="update-line">
@@ -302,21 +336,27 @@ export function Updates({
 									)
 								: t("Never", "Henüz yok")}
 						</div>
-						<label>
-							<input
-								type="checkbox"
-								checked={s.auto_check}
-								disabled={
-									disabled ||
-									!!pending ||
-									downloading ||
-									s.phase === "installing" ||
-									s.phase === "checking"
-								}
-								onChange={() => void run("update_preferences", s)}
-							/>
-							{t("Check automatically at launch", "Açılışta otomatik denetle")}
-						</label>
+						{(s.self_update_supported ||
+							s.disabled_reason === "update_unbundled_build:") && (
+							<label>
+								<input
+									type="checkbox"
+									checked={s.auto_check}
+									disabled={
+										disabled ||
+										!!pending ||
+										downloading ||
+										s.phase === "installing" ||
+										s.phase === "checking"
+									}
+									onChange={() => void run("update_preferences", s)}
+								/>
+								{t(
+									"Check automatically at launch",
+									"Açılışta otomatik denetle",
+								)}
+							</label>
+						)}
 						{s.interrupted_install && !restart && (
 							<p>
 								{t("Installation interrupted", "Kurulum yarıda kaldı")} ·{" "}

@@ -209,7 +209,7 @@ fn generate_vfr_fixture(
     let out = dir.join(format!("{name}.{}", container.extension()));
     let (acodec, ab) = match container {
         Container::Webm => ("libopus", "96k"),
-        Container::Mp4 | Container::Mov => ("aac", "128k"),
+        Container::Mp4 | Container::Mov | Container::Mkv => ("aac", "128k"),
     };
     let mut cmd = Command::new(&rt.ffmpeg_path);
     cmd.args([

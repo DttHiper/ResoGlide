@@ -1,5 +1,6 @@
 import { Setup } from "./Setup";
 import { firstLaunch, complete } from "./setupState";
+import { GpuChoice } from "./GpuRuntime";
 import { Updates } from "./Updates";
 import { VideoOptions } from "./Video";
 import {
@@ -42,9 +43,6 @@ import {
 	Download,
 	Cpu,
 	Languages,
-	Sun,
-	Moon,
-	Monitor,
 	ScanLine,
 	ShieldCheck,
 	ChevronUp,
@@ -87,8 +85,22 @@ async function preview(after: boolean) {
 export default function App() {
 	const [tr, setTr] = useState(navigator.language.startsWith("tr"));
 	const t = (en: string, turkish: string) => (tr ? turkish : en);
-	const [theme, setTheme] = useState(0);
+	const [theme, setTheme] = useState(() => {
+		try {
+			const saved = localStorage.getItem("resoglide.theme");
+			if (saved === "1" || saved === "2") return Number(saved);
+		} catch {}
+		return 0;
+	});
 	useEffect(() => {
+		try {
+			localStorage.setItem("resoglide.theme", String(theme));
+		} catch {}
+		document.documentElement.style.colorScheme = [
+			"light dark",
+			"light",
+			"dark",
+		][theme];
 		void invoke("native_theme", { theme }).catch(console.error);
 	}, [theme]);
 	const [info, setInfo] = useState<Info>();
@@ -147,12 +159,15 @@ export default function App() {
 	}
 	const [history, setHistory] = useState(false);
 	const [warning, setWarning] = useState(false);
-	const [setup, setSetup] = useState(() => firstLaunch());
+	const [setup, setSetup] = useState<"general" | "gpu" | null>(() =>
+		firstLaunch() ? "general" : null,
+	);
 	const [managing, setManaging] = useState(false);
 	const current = models.find((m) => m.selected);
 	const rifeReady = models.some((m) => m.id === "rife" && m.status === "ready");
 	const [processor, setProcessor] = useState<Processor>("auto");
 	const [hardware, setHardware] = useState<HardwareStatus>();
+	const gpu = hardware?.gpu;
 	const [format, setFormat] = useState("png");
 	const [saved, setSaved] = useState("");
 	const [error, setError] = useState("");
@@ -177,7 +192,8 @@ export default function App() {
 		axes,
 		info?.delays.length,
 	);
-	const [done, total, provider] = progress;
+	const [done, total, reportedProvider] = progress;
+	const provider = error || phase === "opening" ? "" : reportedProvider;
 	const running = useRef(false);
 	useEffect(() => {
 		document.documentElement.lang = tr ? "tr" : "en";
@@ -520,11 +536,22 @@ export default function App() {
 			</button>
 		);
 	const settings = t("Enhancement", "İyileştirme");
-	const themeName = [
-		t("System", "Sistem"),
-		t("Light", "Açık"),
-		t("Dark", "Koyu"),
-	][theme];
+	function openSetup(section: "general" | "gpu") {
+		setSetup(section);
+		if (section === "gpu") return;
+		invoke<Model[]>("models")
+			.then(syncModels)
+			.catch(() => setModels([]));
+		invoke<HardwareStatus>("hardware_status")
+			.then(setHardware)
+			.catch(() => setHardware(undefined));
+	}
+	const motion =
+		video &&
+		(provider === "CPU" || provider === "CPUExecutionProvider (session=CPU)");
+	const used = motion
+		? t("CPU · motion compensation", "CPU · hareket dengeleme")
+		: providerName(provider, tr);
 	return (
 		<main data-theme={["system", "light", "dark"][theme]}>
 			<header>
@@ -600,26 +627,13 @@ export default function App() {
 					<Languages />
 					{tr ? "TR" : "EN"}
 				</button>
-				<button
-					type="button"
-					title={themeName}
-					aria-label={themeName}
-					onClick={() => setTheme((theme + 1) % 3)}
-				>
-					{[<Monitor key="s" />, <Sun key="l" />, <Moon key="d" />][theme]}
-				</button>
 				<Updates
-					setup={() => {
-						setSetup(true);
-						invoke<Model[]>("models")
-							.then(syncModels)
-							.catch(() => setModels([]));
-						invoke<HardwareStatus>("hardware_status")
-							.then(setHardware)
-							.catch(() => setHardware(undefined));
-					}}
+					theme={theme}
+					setTheme={setTheme}
+					setup={openSetup}
+					gpu={gpu}
 					tr={tr}
-					busy={busy || managing || setup || queue.running}
+					busy={busy || managing || !!setup || queue.running}
 					queued={blocksUpdate(queue)}
 				/>
 			</header>
@@ -667,7 +681,7 @@ export default function App() {
 									key={before + after}
 									track={info}
 									video={!!video}
-									busy={busy || managing || history}
+									busy={busy || managing || history || !!setup}
 									t={t}
 									before={before}
 									after={after}
@@ -683,7 +697,7 @@ export default function App() {
 										? resourceError("queue_loading:", tr)
 										: t("Drop an image or video", "Görsel veya video bırak")}
 								</h1>
-								<p>PNG · JPEG · BMP · GIF · WebP · MP4 · MOV · WebM</p>
+								<p>PNG · JPEG · BMP · GIF · WebP · MP4 · MOV · WebM · MKV</p>
 								<button
 									type="button"
 									className="action"
@@ -845,6 +859,14 @@ export default function App() {
 									<small className="processor-hint">
 										{processorHint(processor, tr)}
 									</small>
+									{gpu && (
+										<GpuChoice
+											tr={tr}
+											status={gpu}
+											disabled={queue.running}
+											open={() => openSetup("gpu")}
+										/>
+									)}
 									{hardware && hardware.detected_devices.length > 0 && (
 										<small className="hardware-line">
 											{t("Detected", "Algılanan")}:{" "}
@@ -1136,7 +1158,13 @@ export default function App() {
 									/>
 								</>
 							)}
-							{saved && <Check />}
+							{!error && saved && <Check />}
+							{provider && !details && (
+								<span>
+									<Cpu />
+									{used}
+								</span>
+							)}
 						</button>
 						<span className="push">
 							<ShieldCheck />
@@ -1144,7 +1172,6 @@ export default function App() {
 						</span>
 						{details &&
 							(() => {
-								const motion = video && provider === "CPU";
 								const evidence = parseProviderEvidence(provider, tr);
 								return (
 									<div className="detail">
@@ -1152,15 +1179,12 @@ export default function App() {
 										{provider && (
 											<span>
 												<Cpu />
-												{motion
-													? t(
-															"CPU · motion compensation",
-															"CPU · hareket dengeleme",
-														)
-													: providerName(provider, tr)}
+												{!motion &&
+													t("AI processor · ", "Yapay zekâ işlemcisi · ")}
+												{used}
 											</span>
 										)}
-										{video && result && (
+										{video && result && !error && (
 											<dl className="diag-grid">
 												<dt>{t("Decoder", "Çözücü")}</dt>
 												<dd>
@@ -1219,7 +1243,7 @@ export default function App() {
 																)}
 													</dd>
 												</dl>
-												{!evidence.fallback &&
+												{!provider &&
 													hardware &&
 													hardware.notes.length > 0 && (
 														<div className="diag-notes">
@@ -1237,7 +1261,7 @@ export default function App() {
 												)}
 											</details>
 										)}
-										{saved && <div>{saved}</div>}
+										{!error && saved && <div>{saved}</div>}
 										{!error &&
 											!provider &&
 											!saved &&
@@ -1255,6 +1279,8 @@ export default function App() {
 			{setup && (
 				<Setup
 					tr={tr}
+					gpuOnly={setup === "gpu"}
+					onGpuChange={(gpu) => setHardware((h) => h && { ...h, gpu })}
 					toggle={() => setTr(!tr)}
 					models={models}
 					hardware={hardware}
@@ -1268,8 +1294,8 @@ export default function App() {
 					}}
 					manage={() => setManaging(true)}
 					close={() => {
-						complete();
-						setSetup(false);
+						if (setup === "general") complete();
+						setSetup(null);
 					}}
 				/>
 			)}

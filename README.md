@@ -16,7 +16,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Source--Available-2563EB?style=flat" alt="License: Source-Available" /></a>
   <img src="https://img.shields.io/badge/Tauri-2-24C8DB?style=flat&logo=tauri&logoColor=white" alt="Tauri 2" />
   <img src="https://img.shields.io/badge/Rust-1.100-B7410E?style=flat&logo=rust&logoColor=white" alt="Rust 1.100" />
-  <img src="https://img.shields.io/badge/privacy-100%25%20offline-0EA5E9?style=flat" alt="100% Offline" />
+  <img src="https://img.shields.io/badge/privacy-local%20processing-0EA5E9?style=flat" alt="Local processing" />
 </p>
 
 <p align="center">
@@ -31,9 +31,9 @@
 
 **ResoGlide** is a free, source-available, offline desktop studio built with **Tauri 2, React, TypeScript, and Rust** for enhancing still images, animations, and videos locally.
 
-- **No account required.** ResoGlide collects no telemetry, keeps your files on your computer and asks before downloading anything.
+- **No account required.** ResoGlide collects no telemetry, keeps your files on your computer and asks before downloading models, GPU runtimes or updates.
 - **Still images & animations** — Work with PNG, JPEG, 24-bit BMP, GIF and WebP files, including animated WebP. Compare the original and the result with a slider or process up to 100 files in a batch. ResoGlide saves your queue and history locally.
-- **Video workspace** — Upscale MP4, MOV and WebM videos by 2× or 4×. Use **RIFE v4.25 Lite** to interpolate frames at up to 120 FPS for constant or variable frame rates (CFR and VFR). ResoGlide can fall back to CPU motion compensation. It preserves audio and lets you resume interrupted jobs from lossless checkpoints. Hardware support includes VideoToolbox, NVDEC/NVENC, QSV, AMF and VA-API.
+- **Video workspace** — Upscale MP4, MOV, WebM and MKV videos by 2× or 4×. Use **RIFE v4.25 Lite** to interpolate frames at up to 120 FPS for constant or variable frame rates (CFR and VFR). ResoGlide can fall back to CPU motion compensation. It preserves audio and lets you resume interrupted jobs from lossless checkpoints. Hardware support includes VideoToolbox, NVDEC/NVENC, QSV, AMF and VA-API.
 - **AI models** — Three FP32 Real-ESRGAN ONNX models (`x4plus Anime 6B`, `x2plus`, `x4plus`) handle upscaling. **RIFE v4.25 Lite** (`rife_v4.25_lite.onnx`) handles video frame interpolation.
 - **Hardware acceleration** — Choose **Automatic**, **GPU + CPU** or **CPU only**. Depending on your system, ResoGlide can use Core ML, TensorRT/CUDA, DirectML, MIGraphX or OpenVINO.
 
@@ -63,22 +63,22 @@ The macOS app is not notarized, and the Windows installer has no Authenticode si
 ### Models & video tools
 
 - **Models** — Open **Manage models** to download a Real-ESRGAN model for upscaling or **RIFE v4.25 Lite** for frame interpolation. You can also import models offline. ResoGlide checks each model’s file size and SHA-256 checksum. The installers do not include model weights.
-- **Video processing** — Install matching versions of `ffmpeg` and `ffprobe` (6.0 or later). Open **Settings → Dependency setup** to check the installation or select `ffmpeg` manually. Builds with `--enable-nonfree` are unsupported. You can work with still images and animations without FFmpeg.
+- **Video processing** — Install matching versions of `ffmpeg` and `ffprobe` (6.0 or later). For Windows or Linux, choose a versioned `win64` or `linux64` archive from [FFmpeg Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases). On Apple Silicon, use [Homebrew](https://formulae.brew.sh/formula/ffmpeg). Open **Settings → Dependency setup** to check the installation or select `ffmpeg` manually. Builds with `--enable-nonfree` are unsupported. You can work with still images and animations without FFmpeg.
 
 ### GPU acceleration
 
-In **Automatic** mode, ResoGlide uses a compatible GPU when available and falls back to the CPU if needed. Open **Technical details** to see which processor handled the job.
+In **Automatic** mode, ResoGlide uses a compatible GPU when available and falls back to the CPU if needed. The status bar shows the processor used for inference, including CPU fallback. Video decoding and encoding can use different hardware. Open the status bar to see them separately.
 
 - **macOS (Apple Silicon)** — Core ML works out of the box.
 - **Windows (x64)** — The installer includes ONNX Runtime DirectML 1.23.0 and DirectML 1.15.4. Compatible NVIDIA, AMD and Intel GPUs need no additional GPU package. A DirectX 12 driver and the x64 Visual C++ v14 runtime are required.
 - **Linux (x64)** — Both the `.deb` and `.rpm` packages include the CPU build of ONNX Runtime 1.23.2. GPU support is optional.
 
-On Windows and Linux, open **Settings → Dependency setup → GPU runtime** for additional options.
+On Windows and Linux, **Settings** and the processor panel show the loaded runtime. Select **NVIDIA CUDA** to manage GPU options. When CUDA is active, the button reads **GPU settings**. Opening the panel does not start a download.
 
 - **NVIDIA (Windows and Linux)** — If CUDA 12 and cuDNN 9 are installed, select **Download CUDA runtime**. ResoGlide downloads the [official ONNX Runtime GPU 1.23.2 package](https://github.com/microsoft/onnxruntime/releases/tag/v1.23.2) and verifies the SHA-256 checksums of the archive and its files.
 - **AMD and Intel (Linux)** — Install the required ROCm/HIP or Intel GPU libraries first. Select **Link AMD MIGraphX** or **Link Intel OpenVINO** to use a system package offline. Choose a compatible `libonnxruntime.so.1.23.x` built with the corresponding provider, or the Intel plugin `libonnxruntime_providers_openvino_plugin.so`. The file must belong to root and reside in a system library directory or under `/opt`. If a system update changes the files, link them again.
 
-Quit and reopen ResoGlide to apply your selection. **Restore default** switches back to DirectML on Windows or CPU on Linux. ResoGlide keeps the verified CUDA files for offline use.
+Quit and reopen ResoGlide to apply your selection. To switch back, select **Switch to DirectML** on Windows or **Restore default CPU** on Linux. ResoGlide keeps the verified CUDA files for offline use.
 
 ## Quick start (development)
 
@@ -97,8 +97,10 @@ Development builds look for the ONNX Runtime library (`libonnxruntime.dylib`, `l
 
 - **Still images** — Input up to 64 MiB and 9 MP. Output up to 36 MP and 16,383 px per side. PNG (Fast/Balanced/High), JPEG (quality 50–100), lossless WebP, and 24-bit BMP. Optional pre-upscale noise reduction and custom output dimensions.
 - **Animations (GIF & animated WebP)** — Synchronized playback, seeking, and split-slider zoom. Up to 64 MiB input, 600 frames, 10 minutes per pass, 9 MP per frame, 512 MiB decoded temporary budget, and 256 MiB encoded export.
+- **Video** — Stream 8-bit SDR video without a fixed input file size limit. Duration (2 hours), frame count (500,000), resolution, memory and disk checks still apply. Export to MP4, MOV or WebM. Preview playback depends on the system WebView and codecs. The volume slider and mute button affect only the preview.
+- **Appearance** — Choose **System**, **Light** or **Dark** under **Settings → Theme**. ResoGlide remembers the selection on this device.
 - **Batch queue & history** — Up to 100 queued files with shared or per-file settings, collision-safe output naming, local queue recovery, and configurable local history (25 / 100 / 500 records, never synced).
-- **Updates** — On macOS and Windows, open **Settings** to check for updates. ResoGlide verifies the package’s Minisign signature and matches the signed version to `latest.json` before installation. On Linux, install the latest `.deb` or `.rpm` with your package manager.
+- **Updates** — New macOS and Windows installations check GitHub Releases at launch. Turn this off under **Settings → Check automatically at launch**. Upgrades keep your preference. Downloads and installation require confirmation. ResoGlide verifies the package’s Minisign signature and matches the signed version to `latest.json` before installation. On Linux, install the latest `.deb` or `.rpm` with your package manager.
 
 ## License
 

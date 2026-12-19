@@ -80,6 +80,7 @@ export function toolError(code: string, tr: boolean) {
 
 export type GpuKind = "default" | "cuda" | "migraphx" | "openvino";
 export type GpuStatus = {
+	windows: boolean;
 	active: GpuKind | null;
 	selected: GpuKind;
 	restart: boolean;

@@ -3,22 +3,64 @@ import { listen } from "@tauri-apps/api/event";
 import { useState } from "react";
 import { type GpuKind, type GpuStatus, gpuError, gpuName } from "./setupState";
 
+export function GpuChoice({
+	tr,
+	status,
+	disabled,
+	open,
+}: {
+	tr: boolean;
+	status: GpuStatus;
+	disabled: boolean;
+	open: () => void;
+}) {
+	return (
+		<div className="gpu-choice">
+			<span>
+				{tr ? "Yüklü" : "Loaded"} ·{" "}
+				{status.active
+					? gpuName(status.active, status.windows)
+					: tr
+						? "Kullanılamıyor"
+						: "Unavailable"}
+			</span>
+			<button
+				type="button"
+				aria-haspopup="dialog"
+				disabled={disabled}
+				onClick={open}
+			>
+				{status.active === "cuda"
+					? tr
+						? "GPU ayarları…"
+						: "GPU settings…"
+					: "NVIDIA CUDA…"}
+			</button>
+			{status.restart && (
+				<small>
+					{tr ? "Yeniden başlatınca" : "After restart"} ·{" "}
+					{gpuName(status.selected, status.windows)}
+				</small>
+			)}
+		</div>
+	);
+}
+
 export function GpuRuntime({
 	tr,
-	win,
 	status,
 	busy,
 	setBusy,
 	update,
 }: {
 	tr: boolean;
-	win: boolean;
 	status: GpuStatus;
 	busy: boolean;
 	setBusy: (busy: boolean) => void;
 	update: (next: GpuStatus) => void;
 }) {
 	const t = (en: string, turkish: string) => (tr ? turkish : en);
+	const win = status.windows;
 	const [action, setAction] = useState<GpuKind>();
 	const [progress, setProgress] = useState<number>();
 	const [stopping, setStopping] = useState(false);
@@ -62,7 +104,7 @@ export function GpuRuntime({
 	return (
 		<section aria-labelledby="gpu-title" className="gpu-runtime">
 			<div className="update-line">
-				<h3 id="gpu-title">{t("GPU runtime", "GPU Çalışma Zamanı")}</h3>
+				<h3 id="gpu-title">{t("Loaded runtime", "Yüklü çalışma zamanı")}</h3>
 				<strong>
 					{status.active
 						? gpuName(status.active, win)
@@ -89,7 +131,12 @@ export function GpuRuntime({
 			</p>
 			<div className="model-actions">
 				{(status.selected !== "cuda" || status.issue) && (
-					<button type="button" disabled={busy} onClick={() => apply("cuda")}>
+					<button
+						type="button"
+						className="action"
+						disabled={busy}
+						onClick={() => apply("cuda")}
+					>
 						{!download
 							? t("Verify and use CUDA", "CUDA’yı doğrula ve kullan")
 							: t("Download CUDA runtime", "CUDA çalışma zamanını indir") +
@@ -104,8 +151,9 @@ export function GpuRuntime({
 						disabled={busy}
 						onClick={() => apply("default")}
 					>
-						{t("Restore default", "Varsayılana dön")} ·{" "}
-						{gpuName("default", win)}
+						{win
+							? t("Switch to DirectML", "DirectML’e geç")
+							: t("Restore default CPU", "Varsayılan CPU’ya dön")}
 					</button>
 				)}
 			</div>

@@ -22,6 +22,7 @@ impl Media {
                 Container::Mp4 => "video/mp4",
                 Container::Mov => "video/quicktime",
                 Container::Webm => "video/webm",
+                Container::Mkv => "video/x-matroska",
             },
         ));
         Ok(())

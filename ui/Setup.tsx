@@ -18,6 +18,8 @@ type Report = {
 };
 export function Setup({
 	tr,
+	gpuOnly,
+	onGpuChange,
 	toggle,
 	models,
 	hardware,
@@ -26,6 +28,8 @@ export function Setup({
 	close,
 }: {
 	tr: boolean;
+	gpuOnly: boolean;
+	onGpuChange: (gpu: GpuStatus) => void;
 	toggle: () => void;
 	models: Model[];
 	hardware?: HardwareStatus;
@@ -44,12 +48,13 @@ export function Setup({
 	useEffect(() => {
 		const el = dialog.current;
 		el?.showModal();
+		if (gpuOnly) return () => el?.close();
 		invoke<Report>("dependencies", { action: "check" })
 			.then(setReport)
 			.catch(() => setFailed(true))
 			.finally(() => setBusy(false));
 		return () => el?.close();
-	}, []);
+	}, [gpuOnly]);
 	async function check(action: string) {
 		setBusy(true);
 		setRuntimeError(false);
@@ -87,17 +92,8 @@ export function Setup({
 	);
 	const mac = report?.platform === "macos";
 	const win = report?.platform === "windows";
-	return (
-		<dialog
-			ref={dialog}
-			className="library setup"
-			aria-labelledby="setup-title"
-			lang={tr ? "tr" : "en"}
-			onCancel={(e) => {
-				e.preventDefault();
-				if (!gpuBusy) close();
-			}}
-		>
+	const general = (
+		<>
 			<div className="library-title">
 				<SlidersHorizontal aria-hidden />
 				<h2 id="setup-title">{t("ResoGlide setup", "ResoGlide kurulumu")}</h2>
@@ -194,10 +190,12 @@ export function Setup({
 					<GpuRuntime
 						status={report.gpu}
 						tr={tr}
-						win={win}
 						busy={busy || gpuBusy}
 						setBusy={setGpuBusy}
-						update={(gpu) => setReport({ ...report, gpu })}
+						update={(gpu) => {
+							setReport({ ...report, gpu });
+							onGpuChange(gpu);
+						}}
 					/>
 				)}
 				<section>
@@ -247,12 +245,12 @@ export function Setup({
 											)
 										: win
 											? t(
-													"Choose a Windows x64 build linked by FFmpeg. Extract it to a permanent folder and select bin/ffmpeg.exe.",
-													"FFmpeg’in bağlantı verdiği Windows x64 paketini kalıcı bir klasöre çıkar ve bin/ffmpeg.exe dosyasını seç.",
+													"Download a versioned win64 ZIP. Extract it to a permanent folder and select bin/ffmpeg.exe.",
+													"Sürüm numaralı win64 ZIP paketini indir. Kalıcı bir klasöre çıkar ve bin/ffmpeg.exe dosyasını seç.",
 												)
 											: t(
-													"Use your distribution’s ffmpeg package (APT on Debian or Ubuntu, Pacman on Arch). Check the version, then recheck.",
-													"Dağıtımının ffmpeg paketini kur (Debian veya Ubuntu’da APT, Arch’ta Pacman). Sürümü doğrula ve tekrar kontrol et.",
+													"Use your distribution’s ffmpeg package or extract a versioned linux64 archive and select bin/ffmpeg.",
+													"Dağıtımının ffmpeg paketini kur veya sürüm numaralı linux64 arşivini çıkar ve bin/ffmpeg dosyasını seç.",
 												)}
 								</p>
 								<button
@@ -261,13 +259,14 @@ export function Setup({
 										invoke("installation_guide").catch(() => setGuide(true))
 									}
 								>
-									{mac ? "Homebrew" : "FFmpeg.org"} <ExternalLink aria-hidden />
+									{mac ? "Homebrew" : t("Download FFmpeg", "FFmpeg indir")}{" "}
+									<ExternalLink aria-hidden />
 								</button>
 								{guide && (
 									<p role="alert">
 										{mac
 											? "https://formulae.brew.sh/formula/ffmpeg"
-											: "https://ffmpeg.org/download.html"}
+											: "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases"}
 									</p>
 								)}
 							</details>
@@ -324,6 +323,47 @@ export function Setup({
 						: t("Skip video", "Videoyu atla")}
 				</button>
 			</div>
+		</>
+	);
+	return (
+		<dialog
+			ref={dialog}
+			className="library setup"
+			aria-labelledby="setup-title"
+			lang={tr ? "tr" : "en"}
+			onCancel={(e) => {
+				e.preventDefault();
+				if (!gpuBusy) close();
+			}}
+		>
+			{gpuOnly && hardware?.gpu ? (
+				<>
+					<div className="library-title">
+						<h2 id="setup-title">{t("GPU settings", "GPU ayarları")}</h2>
+					</div>
+					<div className="library-list">
+						<GpuRuntime
+							status={hardware.gpu}
+							tr={tr}
+							busy={gpuBusy}
+							setBusy={setGpuBusy}
+							update={onGpuChange}
+						/>
+					</div>
+					<div className="model-credit model-actions">
+						<button
+							type="button"
+							className="push"
+							disabled={gpuBusy}
+							onClick={close}
+						>
+							{t("Close", "Kapat")}
+						</button>
+					</div>
+				</>
+			) : (
+				general
+			)}
 		</dialog>
 	);
 }

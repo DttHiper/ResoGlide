@@ -9,7 +9,7 @@ on:
       tag:
         description: Existing release tag (select the same tag as the workflow ref)
         required: true
-        default: v1.1.0
+        default: v1.2.0
 
 permissions:
   contents: read
@@ -111,18 +111,21 @@ jobs:
             --out release-assets/latest.json
 
           cat > release-notes.md <<'EOF'
-          ## GPU acceleration on Windows and Linux
+          ## Video and settings
 
-          - **Windows x64** includes DirectML for compatible NVIDIA, AMD and Intel GPUs. Use Automatic mode with a DirectX 12 driver and the x64 VC++ v14 runtime.
-          - **Linux x64** keeps the CPU runtime in both packages. Link a trusted, provider-enabled ONNX Runtime 1.23.x for AMD MIGraphX or Intel OpenVINO offline.
-          - **NVIDIA on Windows and Linux** can download ONNX Runtime GPU 1.23.2 under **Settings → Dependency setup → GPU runtime**. ResoGlide verifies the archive and installed files with SHA-256. CUDA 12 and cuDNN 9 must already be installed. Restart after changing the runtime. **Restore default** switches back to DirectML or CPU.
-          - **Apple Silicon** continues to use Core ML. Cancelled video jobs no longer appear in the recovery list. Mac and Windows update signatures now include the release version.
+          - Open MKV videos, including 8-bit SDR HEVC, and export to MP4, MOV or WebM. The fixed video input size limit is gone. Duration, frame count, resolution and disk checks still apply.
+          - Adjust preview volume from 0% to 100% without changing the exported audio. Choose System, Light or Dark under **Settings → Theme**.
+          - Check which processor ran inference in the status bar. Video decoding and encoding are listed separately. Windows includes DirectML. On Windows and Linux, open **Settings → NVIDIA CUDA** to install the verified optional runtime. CUDA 12 and cuDNN 9 are required. Restart after switching.
+          - New macOS and Windows installations check for updates at launch. You can turn this off in Settings. Your previous choice is preserved. Download and installation require confirmation.
+          - The Windows and Linux setup links now open [FFmpeg Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases). Install matching versions of FFmpeg and ffprobe (6.0 or later) for video processing.
 
-          ## Türkçe
+          ## Video ve ayarlar
 
-          Windows x64 paketinde uyumlu NVIDIA, AMD ve Intel kartları için DirectML hazır gelir. Linux x64 paketleri CPU ile başlar. AMD MIGraphX ve Intel OpenVINO destekli sistem kitaplıklarını çevrimdışı bağlayabilirsiniz. Apple Silicon, Core ML kullanmaya devam eder.
-
-          Windows ve Linux’ta NVIDIA için **Ayarlar → Bağımlılık kurulumu → GPU Çalışma Zamanı** bölümünden SHA-256 doğrulamalı ONNX Runtime GPU 1.23.2 paketini indirebilirsiniz. CUDA 12 ve cuDNN 9 gerekir. Değişiklikten sonra uygulamayı kapatıp yeniden açın. İptal edilen videolar artık kurtarma listesinde görünmez. Mac ve Windows güncelleme imzaları sürüm numarasını da içerir.
+          - 8 bit SDR HEVC dahil MKV videolarını açıp MP4, MOV veya WebM olarak kaydedebilirsiniz. Video girdilerinde sabit dosya boyutu sınırı kaldırıldı. Süre, kare sayısı, çözünürlük ve disk alanı kontrolleri devam ediyor.
+          - Önizleme sesini %0 ile %100 arasında ayarlayabilirsiniz. Kaydedilen videonun sesi değişmez. **Ayarlar → Tema** bölümünden Sistem, Açık veya Koyu seçeneğini belirleyebilirsiniz.
+          - Durum çubuğu yapay zekâ işlemini hangi işlemcinin yürüttüğünü gösterir. Video çözücüsü ve kodlayıcısı ayrı listelenir. Windows’ta DirectML hazır gelir. Windows ve Linux’ta **Ayarlar → NVIDIA CUDA** üzerinden doğrulanmış ek çalışma zamanını kurabilirsiniz. CUDA 12 ve cuDNN 9 gerekir. Değişiklikten sonra uygulamayı yeniden açın.
+          - Yeni macOS ve Windows kurulumlarında açılışta güncelleme denetimi açıktır. Ayarlar’dan kapatabilirsiniz. Önceki seçiminiz korunur. İndirme ve kurulum için onayınız gerekir.
+          - Windows ve Linux kurulum bağlantıları artık [FFmpeg Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases) sayfasını açıyor. Video işlemek için FFmpeg ve ffprobe araçlarının aynı sürümünü (6.0 veya üzeri) kurun.
 
           ## Downloads · İndirme
 
@@ -133,7 +136,7 @@ jobs:
           | Debian / Ubuntu x64 | `ResoGlide-Linux-x64.deb` |
           | Fedora / RHEL x64 | `ResoGlide-Linux-x64.rpm` |
 
-          [Installation and GPU setup](https://github.com/DttHiper/ResoGlide/blob/v1.1.0/README.md) · [Kurulum ve GPU ayarları](https://github.com/DttHiper/ResoGlide/blob/v1.1.0/README.tr.md)
+          [Installation and GPU setup](https://github.com/DttHiper/ResoGlide/blob/v1.2.0/README.md) · [Kurulum ve GPU ayarları](https://github.com/DttHiper/ResoGlide/blob/v1.2.0/README.tr.md)
 
           ### SHA-256
 

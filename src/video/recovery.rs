@@ -2898,7 +2898,7 @@ fn prepare_fresh_manifest(
         })
         .collect();
 
-    let manifest = VideoJobManifest {
+    let mut manifest = VideoJobManifest {
         schema_version: if recovery.interpolation.is_some() {
             super::checkpoint::MOTION_SCHEMA
         } else {
@@ -2994,6 +2994,27 @@ fn prepare_fresh_manifest(
     };
 
     if let Some(mode) = recovery.interpolation {
+        // Matroska can omit duration_ts. The container may outlast the video
+        // because of audio, so measure just the selected stream in constant space.
+        if manifest.timing.video_duration_ticks.is_none() {
+            let mut first = None;
+            let mut last = None;
+            let (_, duration) = super::probe::visit_pts(
+                runtime,
+                &manifest.source.path,
+                metadata.primary_video.index,
+                &options.limits,
+                |_, pts| {
+                    first.get_or_insert(pts);
+                    last = Some(pts);
+                    Ok(())
+                },
+            )?;
+            manifest.timing.video_duration_ticks = last
+                .zip(first)
+                .and_then(|(end, start)| end.checked_sub(start))
+                .and_then(|span| span.checked_add(duration.filter(|d| *d > 0)?));
+        }
         Grid::new(mode, &manifest.timing, &options.limits)?;
     }
     Ok((
@@ -3174,14 +3195,19 @@ fn profile_from_manifest(out: &OutputConfig) -> EncodingProfile {
 }
 
 fn provider_family(label: &str) -> &'static str {
-    let lower = label.to_ascii_lowercase();
+    // Session diagnostics also list providers that did not execute any kernels.
+    let lower = label
+        .split(" (")
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     if lower.contains("coreml") || lower.contains("core ml") {
         "coreml"
     } else if lower.contains("tensorrt") {
         "tensorrt"
     } else if lower.contains("cuda") {
         "cuda"
-    } else if lower.contains("directml") {
+    } else if lower.contains("directml") || lower.contains("dmlexecutionprovider") {
         "directml"
     } else if lower.contains("migraphx") {
         "migraphx"
@@ -3511,6 +3537,16 @@ mod tests {
         assert_eq!(provider_family("MIGraphX"), "migraphx");
         assert_eq!(provider_family("OpenVINO GPU"), "openvino");
         assert_eq!(provider_family("CPU"), "cpu");
+        assert_eq!(
+            provider_family("CPUExecutionProvider (session=CPU · CUDA=yes · fallback: DirectML)"),
+            "cpu"
+        );
+        assert_eq!(
+            provider_family(
+                "CPUExecutionProvider + DmlExecutionProvider (session=DirectML · CUDA=no)"
+            ),
+            "directml"
+        );
     }
 
     #[test]

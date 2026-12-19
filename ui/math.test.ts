@@ -269,6 +269,37 @@ test("AMD DirectML, MIGraphX and Intel OpenVINO GPU labels and fallbacks", () =>
 	);
 });
 
+test("CPU fallback labels ignore providers listed in hardware diagnostics", () => {
+	const summary =
+		"CPUExecutionProvider (session=CPU · CUDA=yes TRT=no DML=no OpenVINO=no";
+	assert.equal(
+		providerName(
+			`${summary} · fallback: CUDA#0 fixed initialization: error)`,
+			true,
+		),
+		"CPU · CUDA kullanılamadı",
+	);
+	assert.equal(
+		providerName(`${summary} · DirectML assigned no kernels)`, false),
+		"CPU · DirectML unavailable",
+	);
+});
+
+test("a retry that executes on CUDA never reports a switch to CPU", () => {
+	for (const reason of [
+		"TensorRT assigned no kernels (executed on CUDA)",
+		"fallback: TensorRT#0 fixed initialization: error",
+	]) {
+		const evidence = parseProviderEvidence(
+			`CUDAExecutionProvider (session=CUDA#0 fixed · ${reason})`,
+			true,
+		);
+		assert.equal(evidence.used, "CUDA");
+		assert.ok(evidence.rawFallback.includes("TensorRT"));
+		assert.ok(!evidence.fallback.includes("CPU"));
+	}
+});
+
 test("provider evidence parsing and localized diagnostic explanations", () => {
 	const coreml = parseProviderEvidence(
 		"CPUExecutionProvider + CoreMLExecutionProvider (session=Core ML fixed · aarch64 · adapter=Apple M4 · ORT CPU=yes CoreML=yes)",
