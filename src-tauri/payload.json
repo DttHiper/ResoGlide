@@ -50,15 +50,15 @@
     "media": null
   },
   "x86_64-pc-windows-msvc": {
-    "source": "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-win-x64-1.23.2.zip",
+    "source": "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/1.23.0/microsoft.ml.onnxruntime.directml.1.23.0.nupkg",
     "archive": {
-      "bytes": 78127794,
-      "sha256": "0b38df9af21834e41e73d602d90db5cb06dbd1ca618948b8f1d66d607ac9f3cd"
+      "bytes": 12746067,
+      "sha256": "a33ec2382b3c440bab74042a135733bb6e5085f293b908d3997688a58fe307e7"
     },
     "library": {
       "name": "onnxruntime.dll",
-      "bytes": 14186016,
-      "sha256": "dec964ab1ee36cc9b0ae247d13b376627992fc57dec0454354017ab8fd84f1ea"
+      "bytes": 17201208,
+      "sha256": "f5131591edac6b0a8090d0e329040a49319d7a689cb5b465235fbf7030fa8027"
     },
     "dependencies": [
       "KERNEL32",
@@ -71,8 +71,36 @@
       "dxgi",
       "VCRUNTIME140_1",
       "VCRUNTIME140",
-      "UCRT"
+      "UCRT",
+      "d3d12",
+      "DirectML"
     ],
-    "media": null
+    "media": null,
+    "hostLibrary": {
+      "name": "onnxruntime.dll",
+      "bytes": 14186016,
+      "sha256": "dec964ab1ee36cc9b0ae247d13b376627992fc57dec0454354017ab8fd84f1ea"
+    },
+    "version": "1.23.0",
+    "revision": "0b2c4ac474a32ed700fd75435fb180ddfbbb4af6",
+    "directml": {
+      "source": "https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/1.15.4/microsoft.ai.directml.1.15.4.nupkg",
+      "archive": {
+        "bytes": 202292617,
+        "sha256": "4e7cb7ddce8cf837a7a75dc029209b520ca0101470fcdf275c1f49736a3615b9"
+      }
+    },
+    "companions": [
+      {
+        "name": "DirectML.dll",
+        "bytes": 18527776,
+        "sha256": "9c9e6d822561c6c41b90e6994b3e8857cf1d66dbfb1e0c4c799c7c89b4e92da1"
+      },
+      {
+        "name": "onnxruntime_providers_shared.dll",
+        "bytes": 22048,
+        "sha256": "3b27e1417d12b73a6a34d80414c083e359e092d2f0ce572d7e67be8cdbe9e825"
+      }
+    ]
   }
 }

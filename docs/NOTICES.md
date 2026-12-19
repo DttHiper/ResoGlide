@@ -1,10 +1,10 @@
 # Third-party notices
 
-ResoGlide is source-available (All Rights Reserved, see `LICENSE`) and uses the following third-party components. Models and FFmpeg are supplied separately in standard packages. Packaged builds stage the original Microsoft ONNX Runtime 1.23.2 `LICENSE` and `ThirdPartyNotices.txt` under `inference/` alongside the pinned platform library, run automated SPDX auditing (`scripts/license_audit.py`), and bundle a target-specific `licenses/THIRD-PARTY-NOTICES.txt` covering every compiled Rust crate (normal and build dependencies) and production frontend package. Retain all original license and third-party notice files with redistributed binaries.
+ResoGlide is source-available (All Rights Reserved, see `LICENSE`) and uses the following third-party components. Models and FFmpeg are supplied separately in standard packages. Packaged builds stage the original Microsoft ONNX Runtime `LICENSE` and `ThirdPartyNotices.txt` under `inference/` alongside the pinned platform library, run automated SPDX auditing (`scripts/license_audit.py`), and bundle a target-specific `licenses/THIRD-PARTY-NOTICES.txt` covering every compiled Rust crate (normal and build dependencies) and production frontend package. Retain all original license and third-party notice files with redistributed binaries.
 
 ## Distribution scope
 
-These notices accompany ResoGlide desktop releases distributed free of charge on GitHub Releases. Commercial redistribution of separate models, third-party codecs and vendor runtimes is outside this distribution scope. External installation and file integrity checks confer no license. No model or vendor GPU runtime is supplied. Standard releases use external user-installed FFmpeg/ffprobe tools.
+These notices accompany ResoGlide desktop releases distributed free of charge on GitHub Releases. Commercial redistribution of separate models, third-party codecs and vendor runtimes is outside this distribution scope. External installation and file integrity checks confer no license. Installers exclude models and NVIDIA, AMD and Intel runtimes. Windows includes Microsoft DirectML under the terms below. Standard releases use external user-installed FFmpeg/ffprobe tools.
 
 - [Vite 7.3.8](https://github.com/vitejs/vite) contributes the modulepreload polyfill in the built frontend. The generated notices include its MIT text and the supplier's bundled notices. Lucide includes Feather-derived icons under MIT alongside ISC portions. Both notices are retained below.
 - The UI uses system fonts. The ResoGlide vector wordmark uses paths. Platform icons and installer artwork are project assets. No font files are distributed.
@@ -77,11 +77,13 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## ONNX Runtime 1.23.2
+## ONNX Runtime 1.23
 
-Optional Windows x64 and Linux x64 GPU archives (`onnxruntime-win-x64-gpu-1.23.2.zip`, `onnxruntime-linux-x64-gpu-1.23.2.tgz`), the optional Windows x64 DirectML package (`Microsoft.ML.OnnxRuntime.DirectML` 1.23.2, MIT) and Linux x64 MIGraphX builds of ONNX Runtime 1.23.2 (MIT) are supplied separately and include their own `ThirdPartyNotices.txt`. Separately installed vendor GPU runtimes are not bundled with ResoGlide and remain subject to their respective licenses and redistribution terms:
+The Windows x64 installer includes the native x64 libraries from [Microsoft.ML.OnnxRuntime.DirectML 1.23.0](https://www.nuget.org/packages/Microsoft.ML.OnnxRuntime.DirectML/1.23.0) (MIT) and the unmodified `DirectML.dll` from [Microsoft.AI.DirectML 1.15.4](https://www.nuget.org/packages/Microsoft.AI.DirectML/1.15.4). Its [Microsoft DirectML license](https://www.nuget.org/packages/Microsoft.AI.DirectML/1.15.4/License), code license and third-party notices are included under `inference/DirectML/`. Distribution is limited to the Windows application. See section 2 of the Microsoft terms for data collection information. The application disables ONNX Runtime telemetry.
+
+Linux and macOS use Microsoft ONNX Runtime 1.23.2. Optional [Windows and Linux NVIDIA builds](https://github.com/microsoft/onnxruntime/releases/tag/v1.23.2) are downloaded directly from Microsoft on request and installed with their original `LICENSE` and `ThirdPartyNotices.txt`. The following system components remain subject to their respective licenses.
+
 - **NVIDIA CUDA, cuDNN and TensorRT** runtime libraries: NVIDIA end-user and redistribution license terms.
-- **Microsoft DirectML (`DirectML.dll`)**: Microsoft DirectML redistributable license terms (included with `Microsoft.AI.DirectML` / `Microsoft.ML.OnnxRuntime.DirectML`).
 - **AMD ROCm, HIP (`libamdhip64`) and AMDMIGraphX (`libmigraphx`)**: MIT / AMD ROCm component licenses.
 - **Intel OpenVINO Runtime and external OpenVINO Execution Provider plugin (`onnxruntime-ep-openvino` / `Intel.ML.OnnxRuntime.EP.OpenVINO`)**: Apache License 2.0 (OpenVINO) and MIT (ONNX Runtime EP), plus Intel GPU Level Zero / OpenCL runtime licenses.
 

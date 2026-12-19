@@ -58,19 +58,43 @@ def members(data, source, names):
                 yield name, archive.extractfile(info).read()
 
 
+def windows_files(archive, pin):
+    native = "runtimes/win-x64/native/"
+    with zipfile.ZipFile(io.BytesIO(verified(archive, pin["archive"]))) as ort:
+        files = {name: ort.read(name) for name in ("LICENSE", "ThirdPartyNotices.txt")}
+        for name in ("onnxruntime.dll", "onnxruntime_providers_shared.dll"):
+            files["lib/" + name] = ort.read(native + name)
+        spec = ort.read("Microsoft.ML.OnnxRuntime.DirectML.nuspec")
+        if pin["revision"].encode() not in spec or pin["version"].encode() not in spec:
+            raise ValueError("Unexpected DirectML runtime")
+    directml = verified(archive.with_name("directml.nupkg"), pin["directml"]["archive"])
+    with zipfile.ZipFile(io.BytesIO(directml)) as dml:
+        files["lib/DirectML.dll"] = dml.read("bin/x64-win/DirectML.dll")
+        for name in ("LICENSE.txt", "ThirdPartyNotices.txt", "LICENSE-CODE.txt"):
+            files["DirectML/" + name] = dml.read(name)
+    return files
+
+
 def prepare(target, archive, media_dir, base=ROOT / "target/payload"):
     pin = PINS[target]
     library = pin["library"]
     lib = "lib/" + library["name"]
     inputs = [lib, "LICENSE", "ThirdPartyNotices.txt", "VERSION_NUMBER", "GIT_COMMIT_ID"]
-    files = dict(members(verified(archive, pin["archive"]), pin["source"], inputs))
-    if (files["VERSION_NUMBER"].strip() != b"1.23.2"
-            or files["GIT_COMMIT_ID"].decode().strip() != REVISION
-            or not architecture(files[lib], target)
-            or digest(files[lib]) != {k: library[k] for k in ("bytes", "sha256")}):
-        raise ValueError("Unexpected ORT version, architecture or library")
+    version = pin.get("version", "1.23.2")
+    revision = pin.get("revision", REVISION)
+    if "directml" in pin:
+        files = windows_files(archive, pin)
+    else:
+        files = dict(members(verified(archive, pin["archive"]), pin["source"], inputs))
+        if (files["VERSION_NUMBER"].decode().strip() != version
+                or files["GIT_COMMIT_ID"].decode().strip() != revision):
+            raise ValueError("Unexpected ORT version or revision")
+    for item in [library, *pin.get("companions", [])]:
+        binary = files["lib/" + item["name"]]
+        if not architecture(binary, target) or digest(binary) != {k: item[k] for k in ("bytes", "sha256")}:
+            raise ValueError("Unexpected ORT architecture or library")
     build = "RelWithDebInfo" if "windows" in target else "Release"
-    if f"git-commit-id={REVISION[:10]}, build type={build}".encode() not in files[lib]:
+    if f"git-commit-id={revision[:10]}, build type={build}".encode() not in files[lib]:
         raise ValueError("Unexpected ORT build configuration")
     media = pin["media"]
     if bool(media_dir) != bool(media):
@@ -83,7 +107,7 @@ def prepare(target, archive, media_dir, base=ROOT / "target/payload"):
         stage = Path(tmp)
         bundle = {"resources": {}}
         inventory = {
-            "target": target, "revision": REVISION, "version": "1.23.2",
+            "target": target, "revision": revision, "version": version,
             "build": build, "pins": pin, "files": {},
         }
         for name, data in files.items():

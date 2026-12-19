@@ -152,14 +152,17 @@ fn http_ok(content_type: &str, body: &[u8]) -> Vec<u8> {
 
 #[test]
 fn production_release_configuration_is_hardened() {
-    assert_eq!(
-        env!("CARGO_PKG_VERSION"),
-        "1.0.0",
-        "Application version must be 1.0.0"
-    );
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let cargo_toml = fs::read_to_string(root.join("Cargo.toml")).unwrap();
-    assert!(cargo_toml.contains("version = \"1.0.0\""));
+    let version = env!("CARGO_PKG_VERSION");
+    let workspace = root.parent().unwrap();
+    let core = fs::read_to_string(workspace.join("Cargo.toml")).unwrap();
+    assert!(
+        core.lines()
+            .any(|line| line == format!("version = \"{version}\""))
+    );
+    let package: serde_json::Value =
+        serde_json::from_slice(&fs::read(workspace.join("package.json")).unwrap()).unwrap();
+    assert_eq!(package["version"], version);
 
     let conf_raw = fs::read_to_string(root.join("tauri.conf.json")).unwrap();
     let conf: serde_json::Value = serde_json::from_str(&conf_raw).unwrap();

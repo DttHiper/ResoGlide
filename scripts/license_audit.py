@@ -18,6 +18,7 @@ REVIEW_INPUTS = (
     "Cargo.lock",
     "package-lock.json",
     "src-tauri/payload.json",
+    "src-tauri/gpu.json",
     "src/models.rs",
     "licenses/WebView2-LICENSE.txt",
     "licenses/WebView2-NOTICE.txt",
@@ -30,7 +31,7 @@ REVIEW_INPUTS = (
     "licenses/MPL-2.0.txt",
 )
 NOTICE_FILES = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE|UNLICENSE|COPYRIGHT)", re.I)
-# Models, nonfree codecs and vendor GPU runtimes never belong in any package.
+# Only explicitly pinned Windows companions may pass the GPU filter.
 FORBIDDEN_ALWAYS = re.compile(
     r"(\.(onnx|ort|pth|pt|ckpt|safetensors|gguf|mlmodel|tflite)(\.|$)"
     r"|^(lib)?(fdk-aac|directml|cuda|cudart|cudnn|cublas|nvinfer|migraphx|amdhip64"
@@ -288,15 +289,23 @@ def file_record(path, *, allow_empty=False):
     return {"bytes": size, "sha256": sha.hexdigest()}
 
 
-def scan(root, media=False):
+def scan(root, media=False, target=None):
     """List packaged files and reject components that standard packages must not contain."""
     root = Path(root)
+    allowed = {}
+    if target == "x86_64-pc-windows-msvc":
+        pins = json.loads((ROOT / "src-tauri/payload.json").read_text())[target]
+        allowed = {"inference/lib/" + item["name"]: {k: item[k] for k in ("bytes", "sha256")}
+                   for item in pins["companions"]}
     listing, rejected = [], []
     for path in sorted(root.rglob("*")):
         if path.is_dir() and not path.is_symlink():
             continue
         relative = path.relative_to(root)
         listing.append(f"{relative.as_posix()}\t{path.lstat().st_size}")
+        if relative.as_posix() in allowed and not path.is_symlink() and path.is_file():
+            if file_record(path) == allowed[relative.as_posix()]:
+                continue
         if (FORBIDDEN_ALWAYS.search(path.name)
                 or any(part.startswith(".") for part in relative.parts)
                 or path.suffix.lower() in {".key", ".pem", ".p12"}
@@ -331,7 +340,7 @@ def validate_policy():
     # Explicit release engineering work is required to resolve each review.
     scopes = {
         "resoglide": FORMATS, "rust-crates": FORMATS, "frontend-npm": FORMATS,
-        "onnxruntime-1.23.2": FORMATS, "ffmpeg-private-media": FORMATS,
+        "onnxruntime-1.23": FORMATS, "ffmpeg-private-media": FORMATS,
         "realesrgan-weights": FORMATS, "rife-weights": FORMATS,
         "webview2-sdk-loader": ["nsis"], "gpu-vendor-runtimes": FORMATS,
         "commercial-product": [], "codec-patents": FORMATS,

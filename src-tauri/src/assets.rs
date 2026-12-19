@@ -109,6 +109,8 @@ pub fn roots(app: &AppHandle) -> Vec<PathBuf> {
 
 pub fn init(app: &AppHandle) -> Result<(), String> {
     use resoglide_core::still;
+    static INIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = INIT.lock().map_err(|_| "runtime_load:")?;
     if still::is_runtime_ready() {
         return Ok(());
     }
@@ -118,12 +120,26 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
         .app_local_data_dir()
         .ok()
         .map(|p| p.join("inference/trt-cache"));
-    let result = if cfg!(feature = "packaged") {
-        still::init_packaged_runtime_with_cache(&path, cache.as_deref())
+    if cfg!(feature = "packaged") {
+        return crate::gpu::init(app, &path, cache.as_deref());
+    }
+    still::init_runtime_with_cache(&path, cache.as_deref())
+        .map_err(|e| format!("runtime_load:{} ({e})", path.display()))
+}
+
+pub fn load_default(path: &Path, cache: Option<&Path>) -> Result<(), String> {
+    use resoglide_core::still::PackagedProvider;
+    let provider = if cfg!(all(
+        windows,
+        feature = "packaged",
+        not(feature = "host-runtime")
+    )) {
+        PackagedProvider::DirectMl(path.with_file_name("DirectML.dll"))
     } else {
-        still::init_runtime_with_cache(&path, cache.as_deref())
+        PackagedProvider::Default
     };
-    result.map_err(|e| format!("runtime_load:{} ({e})", path.display()))
+    resoglide_core::still::init_verified_runtime(path, cache, provider)
+        .map_err(|e| format!("runtime_load:{} ({e})", path.display()))
 }
 
 fn runtime(app: &AppHandle) -> Result<PathBuf, String> {

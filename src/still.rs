@@ -150,6 +150,16 @@ pub fn save_with(img: &DynamicImage, path: &Path, quality: u8, compression: u8) 
 }
 
 static READY: OnceLock<()> = OnceLock::new();
+#[derive(Debug)]
+pub enum PackagedProvider {
+    Default,
+    DirectMl(PathBuf),
+    Cuda,
+    MiGraphX,
+    OpenVino(Option<PathBuf>),
+}
+
+pub(crate) static PACKAGED: OnceLock<PackagedProvider> = OnceLock::new();
 static RUNTIME_DIR: OnceLock<PathBuf> = OnceLock::new();
 static TRT_CACHE_DIR: OnceLock<PathBuf> = OnceLock::new();
 
@@ -240,28 +250,96 @@ pub fn init_runtime_with_cache(path: &Path, trt_cache: Option<&Path>) -> Result<
             let _ = TRT_CACHE_DIR.set(p);
         }
     }
-    load_runtime(path, true)
+    load_runtime(path, None)
 }
 
-/// Only the pinned CPU/Core ML library. Do not preload adjacent GPU plugins.
+/// Only call after checking every file in the dedicated GPU directory. Resolve
+/// the CUDA dependencies before committing ORT, while fallback is still possible.
+pub fn init_cuda_runtime(dir: &Path, cache: Option<&Path>) -> Result<()> {
+    if !dir.is_absolute() || !dir.is_dir() {
+        return Err("Invalid GPU runtime path".into());
+    }
+    // Load host dependencies only. ORT must set up its provider bridge before
+    // loading the EP itself, whose static initializers access the bridge.
+    if !crate::hardware::probe(None).has_eligible_nvidia() {
+        return Err("NVIDIA CUDA device unavailable".into());
+    }
+    for name in ort::ep::cuda::CUDA_DYLIBS
+        .iter()
+        .copied()
+        .filter(|name| *name != "libnvrtc.so.12")
+        .chain([ort::ep::cuda::CUDNN_DYLIBS[0]])
+    {
+        #[cfg(windows)]
+        {
+            use libloading::os::windows::{
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, Library,
+            };
+            let dirs = std::env::var_os("PATH").unwrap_or_default();
+            let path = std::env::split_paths(&dirs)
+                .filter(|d| d.is_absolute())
+                .map(|d| d.join(name))
+                .find(|p| p.is_file())
+                .ok_or("Missing CUDA or cuDNN library")?;
+            // SAFETY: Fixed host component names, absolute paths and no current-directory search.
+            let lib = unsafe {
+                Library::load_with_flags(
+                    &path,
+                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+                )?
+            };
+            std::mem::forget(lib);
+        }
+        #[cfg(not(windows))]
+        ort::util::preload_dylib(name)?;
+    }
+    let name = if cfg!(windows) {
+        "onnxruntime.dll"
+    } else {
+        "libonnxruntime.so.1.23.2"
+    };
+    init_verified_runtime(&dir.join(name), cache, PackagedProvider::Cuda)
+}
+
+pub(crate) static DIRECTML_ERROR: OnceLock<String> = OnceLock::new();
+
+/// Load only the pinned library. Do not search adjacent GPU plugins.
 pub fn init_packaged_runtime(path: &Path) -> Result<()> {
-    load_runtime(path, false)
+    load_runtime(path, Some(PackagedProvider::Default))
 }
 
 /// Packaged runtime loader with an application-owned accelerator cache directory.
 pub fn init_packaged_runtime_with_cache(path: &Path, trt_cache: Option<&Path>) -> Result<()> {
+    init_verified_runtime(path, trt_cache, PackagedProvider::Default)
+}
+
+/// Use only the explicit companion files verified by the desktop payload manager.
+pub fn init_verified_runtime(
+    path: &Path,
+    trt_cache: Option<&Path>,
+    provider: PackagedProvider,
+) -> Result<()> {
+    if let PackagedProvider::DirectMl(file) = &provider {
+        if !file.is_absolute() || !file.is_file() {
+            return Err("Missing runtime companion".into());
+        }
+        if let Err(error) = ort::util::preload_dylib(file) {
+            // The DirectML build delay-loads D3D12 and can still run CPU sessions.
+            let _ = DIRECTML_ERROR.set(error.to_string());
+        }
+    }
     if let Some(dir) = trt_cache.filter(|p| p.is_absolute()) {
         let _ = TRT_CACHE_DIR.set(dir.to_path_buf());
     }
-    load_runtime(path, false)
+    load_runtime(path, Some(provider))
 }
 
-fn load_runtime(path: &Path, external_providers: bool) -> Result<()> {
+fn load_runtime(path: &Path, packaged: Option<PackagedProvider>) -> Result<()> {
     if READY.get().is_none() {
         if !path.is_absolute() || !path.is_file() {
             return Err("Invalid ONNX Runtime library path".into());
         }
-        if let Some(parent) = path.parent().filter(|_| external_providers) {
+        if let Some(parent) = path.parent().filter(|_| packaged.is_none()) {
             let _ = RUNTIME_DIR.set(parent.to_path_buf());
             #[cfg(all(
                 any(target_os = "windows", target_os = "linux"),
@@ -270,6 +348,9 @@ fn load_runtime(path: &Path, external_providers: bool) -> Result<()> {
             preload_colocated_gpu_libs(parent);
         }
         ort::init_from(path)?.with_telemetry(false).commit();
+        if let Some(provider) = packaged {
+            let _ = PACKAGED.set(provider);
+        }
         READY.set(()).ok();
     }
     Ok(())

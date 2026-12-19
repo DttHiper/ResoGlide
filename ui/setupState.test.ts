@@ -5,6 +5,8 @@ import {
 	complete,
 	firstLaunch,
 	toolError,
+	gpuError,
+	gpuName,
 } from "./setupState.ts";
 test("continue and skip persist only onboarding, never availability", () => {
 	const data = new Map<string, string>();
@@ -59,4 +61,23 @@ test("image AI and CPU interpolation are independent", () => {
 	});
 	assert.equal(availability(true, false, "9.1").aiVideo, false);
 	assert.equal(availability(true, true, "9.1").aiVideo, true);
+});
+test("runtime labels separate the platform default from an optional selection", () => {
+	assert.equal(gpuName("default", true), "DirectML");
+	assert.equal(gpuName("default", false), "CPU");
+	assert.equal(gpuName("cuda", false), "NVIDIA CUDA");
+	assert.equal(gpuName("migraphx", false), "AMD MIGraphX");
+	assert.equal(gpuName("openvino", false), "Intel OpenVINO");
+	for (const code of [
+		"cuda",
+		"changed",
+		"storage",
+		"unsafe",
+		"network",
+		"invalid",
+		"provider",
+		"cancelled",
+	]) {
+		assert.notEqual(gpuError(code, true), gpuError(code, false));
+	}
 });

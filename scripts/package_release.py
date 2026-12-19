@@ -1,5 +1,6 @@
 """Build and verify native public release installers and Tauri v2 updater metadata."""
 import argparse
+import base64
 from datetime import datetime, timezone
 import json
 import os
@@ -81,7 +82,7 @@ def stage(target, archive, work, version):
     resources = config["bundle"]["resources"]
     for source in (ROOT / "LICENSE", ROOT / "docs/NOTICES.md", notices, sources):
         resources[str(source)] = "licenses/" + source.name
-    scan(payload, media=False)
+    scan(payload, media=False, target=target)
     overlay.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     return overlay, resources
 
@@ -106,20 +107,31 @@ def tauri_cmd(*args):
     if shutil.which("cargo-tauri"):
         return ["cargo", "tauri", *args]
     npx = "npx.cmd" if os.name == "nt" else "npx"
-    return [npx, "--yes", "@tauri-apps/cli@2.10.1", *args]
+    return [npx, "--yes", "@tauri-apps/cli@2.13.1", *args]
 
 
-def sign_file(path, private_key):
+def check_signed_version(signature, version):
+    # Preflight the CLI output. The updater verifies the signature and its trusted comment.
+    lines = base64.b64decode(signature, validate=True).decode("utf-8").splitlines()
+    if len(lines) != 4 or not lines[2].startswith("trusted comment: "):
+        raise ValueError("Missing updater signature comment")
+    fields = lines[2].removeprefix("trusted comment: ").split("\t")
+    if [f for f in fields if f.startswith("version:")] != [f"version:{version}"]:
+        raise ValueError("Updater signature must include the release version")
+
+
+def sign_file(path, private_key, version):
     if not private_key or not private_key.strip():
         raise ValueError("TAURI_SIGNING_PRIVATE_KEY is required to sign updater artifacts")
     env = dict(os.environ, TAURI_SIGNING_PRIVATE_KEY=private_key.strip())
     env.setdefault("TAURI_SIGNING_PRIVATE_KEY_PASSWORD", "")
-    run(*tauri_cmd("signer", "sign", str(path)), env=env)
+    run(*tauri_cmd("signer", "sign", "--app-version", version, str(path)), env=env)
     sig_path = Path(str(path) + ".sig")
     if not sig_path.is_file():
         raise ValueError(f"Expected signature file was not created: {sig_path}")
     signature = sig_path.read_text(encoding="utf-8").strip()
     sig_path.unlink()
+    check_signed_version(signature, version)
     return signature
 
 
@@ -166,7 +178,7 @@ def build_macos(work, resources, version, config, out_dir, private_key):
     with tarfile.open(updater_archive, "w:gz") as tar:
         tar.add(app, arcname=app.name)
 
-    signature = sign_file(updater_archive, private_key) if private_key else None
+    signature = sign_file(updater_archive, private_key, version) if private_key else None
     return [dmg, updater_archive], (updater_archive, signature)
 
 
@@ -191,7 +203,7 @@ def build_target(archive, out_dir, require_signature=False):
         ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=ROOT
     ))
     version = next(p["version"] for p in metadata["packages"] if p["name"] == "resoglide")
-    private_key = os.getenv("TAURI_SIGNING_PRIVATE_KEY", "").strip()
+    private_key = os.environ.pop("TAURI_SIGNING_PRIVATE_KEY", "").strip()
     if require_signature and host in UPDATER_TARGET and not private_key:
         raise ValueError("TAURI_SIGNING_PRIVATE_KEY is required for signed release builds")
 
@@ -215,12 +227,12 @@ def build_target(archive, out_dir, require_signature=False):
             installer, = bundle.glob("*-setup.exe")
             extracted = work / "nsis"
             run("7z", "x", installer, "-o" + str(extracted), stdout=subprocess.DEVNULL)
-            scan(extracted)
+            scan(extracted, target=host)
             verify_no_evergreen(extracted)
             verify_resources(extracted, resources)
             dest = out_dir / "ResoGlide-Windows-x64-setup.exe"
             shutil.copy2(installer, dest)
-            signature = sign_file(dest, private_key) if private_key else None
+            signature = sign_file(dest, private_key, version) if private_key else None
             artifacts = [dest]
             updater_info = (dest, signature)
         else:
@@ -268,6 +280,11 @@ def build_manifest(meta_dir, tag, repo, output):
         updater = data.get("updater")
         if not updater:
             continue
+        check_signed_version(updater["signature"], version)
+        if file_record(Path(meta_dir) / updater["file"]) != {
+            "bytes": updater["size"], "sha256": updater["sha256"]
+        }:
+            raise ValueError(f"Updater file mismatch for {updater['platform']}")
         platforms[updater["platform"]] = {
             "signature": updater["signature"],
             "url": f"https://github.com/{repo}/releases/download/{tag}/{updater['file']}",

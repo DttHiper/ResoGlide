@@ -3,10 +3,12 @@ import { useEffect, useRef, useState } from "react";
 import { SlidersHorizontal, ExternalLink } from "lucide-react";
 import type { Model } from "./Models";
 import type { HardwareStatus } from "./queue";
-import { availability, toolError } from "./setupState";
+import { GpuRuntime } from "./GpuRuntime";
+import { availability, toolError, type GpuStatus } from "./setupState";
 import "./setup.css";
 
 type Report = {
+	gpu: GpuStatus | null;
 	host_runtime: boolean;
 	platform: string;
 	manual: boolean;
@@ -35,6 +37,7 @@ export function Setup({
 	const dialog = useRef<HTMLDialogElement>(null);
 	const [report, setReport] = useState<Report>();
 	const [busy, setBusy] = useState(true);
+	const [gpuBusy, setGpuBusy] = useState(false);
 	const [failed, setFailed] = useState(false);
 	const [runtimeError, setRuntimeError] = useState(false);
 	const [guide, setGuide] = useState(false);
@@ -92,7 +95,7 @@ export function Setup({
 			lang={tr ? "tr" : "en"}
 			onCancel={(e) => {
 				e.preventDefault();
-				close();
+				if (!gpuBusy) close();
 			}}
 		>
 			<div className="library-title">
@@ -150,7 +153,7 @@ export function Setup({
 							<div className="model-actions">
 								<button
 									type="button"
-									disabled={busy}
+									disabled={busy || gpuBusy}
 									onClick={() => check("runtime")}
 								>
 									{t("Choose library", "Kitaplık seç")}
@@ -183,10 +186,20 @@ export function Setup({
 							? selected.name
 							: t("Select or import a model", "Model seç veya içe aktar")}
 					</p>
-					<button type="button" onClick={manage}>
+					<button type="button" disabled={gpuBusy} onClick={manage}>
 						{t("Manage models", "Modelleri yönet")}
 					</button>
 				</section>
+				{report?.gpu && (
+					<GpuRuntime
+						status={report.gpu}
+						tr={tr}
+						win={win}
+						busy={busy || gpuBusy}
+						setBusy={setGpuBusy}
+						update={(gpu) => setReport({ ...report, gpu })}
+					/>
+				)}
 				<section>
 					<div className="update-line">
 						<h3>{t("Video · Optional", "Video · İsteğe bağlı")}</h3>
@@ -267,7 +280,7 @@ export function Setup({
 							<div className="model-actions">
 								<button
 									type="button"
-									disabled={busy}
+									disabled={busy || gpuBusy}
 									onClick={() => check("choose")}
 								>
 									{t("Choose FFmpeg", "FFmpeg seç")}
@@ -275,7 +288,7 @@ export function Setup({
 								{report.manual && (
 									<button
 										type="button"
-										disabled={busy}
+										disabled={busy || gpuBusy}
 										onClick={() => check("reset")}
 									>
 										{t("Use system tools", "Sistem araçlarına dön")}
@@ -293,10 +306,19 @@ export function Setup({
 				</section>
 			</div>
 			<div className="model-credit model-actions">
-				<button type="button" disabled={busy} onClick={() => check("check")}>
+				<button
+					type="button"
+					disabled={busy || gpuBusy}
+					onClick={() => check("check")}
+				>
 					{t("Recheck", "Tekrar kontrol et")}
 				</button>
-				<button type="button" className="push" onClick={close}>
+				<button
+					type="button"
+					className="push"
+					disabled={gpuBusy}
+					onClick={close}
+				>
 					{busy || state.motion
 						? t("Continue", "Devam et")
 						: t("Skip video", "Videoyu atla")}

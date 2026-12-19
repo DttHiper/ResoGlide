@@ -5,8 +5,8 @@ use crate::{
 };
 use ort::{
     ep::{
-        ArenaExtendStrategy, CUDA, CoreML, DirectML, ExecutionProviderDispatch, MIGraphX, OpenVINO,
-        TensorRT, cuda::ConvAlgorithmSearch,
+        ArenaExtendStrategy, CUDA, CoreML, DirectML, ExecutionProviderDispatch, OpenVINO, TensorRT,
+        cuda::ConvAlgorithmSearch,
     },
     session::Session,
     value::TensorRef,
@@ -387,6 +387,66 @@ fn append_openvino_plugin_ep(
     Err("OpenVINO plugin execution provider unsupported on this target".into())
 }
 
+// ORT 1.23 adds FP8 and arena fields missing from the rc.11 Rust bindings.
+// Match OrtMIGraphXProviderOptions from onnxruntime_c_api.h for API version 23.
+#[repr(C)]
+struct MiGraphXOptions {
+    device_id: i32,
+    fp16: i32,
+    fp8: i32,
+    int8: i32,
+    native_calibration: i32,
+    calibration_table: *const std::ffi::c_char,
+    save: i32,
+    save_path: *const std::ffi::c_char,
+    load: i32,
+    load_path: *const std::ffi::c_char,
+    exhaustive_tune: bool,
+    mem_limit: usize,
+    arena_strategy: i32,
+}
+
+const _: () = {
+    assert!(ort::sys::ORT_API_VERSION == 23);
+    assert!(size_of::<MiGraphXOptions>() == 88);
+    assert!(std::mem::offset_of!(MiGraphXOptions, save_path) == 40);
+    assert!(std::mem::offset_of!(MiGraphXOptions, mem_limit) == 72);
+};
+
+fn append_migraphx(
+    builder: &mut ort::session::builder::SessionBuilder,
+    device_id: i32,
+    save: Option<&std::ffi::CStr>,
+    load: Option<&std::ffi::CStr>,
+) -> Result<()> {
+    use ort::AsPointer;
+    use std::{ffi::CStr, ptr};
+    let options = MiGraphXOptions {
+        device_id,
+        fp16: 0,
+        fp8: 0,
+        int8: 0,
+        native_calibration: 0,
+        calibration_table: ptr::null(),
+        save: save.is_some().into(),
+        save_path: save.map_or(ptr::null(), CStr::as_ptr),
+        load: load.is_some().into(),
+        load_path: load.map_or(ptr::null(), CStr::as_ptr),
+        exhaustive_tune: false,
+        mem_limit: usize::MAX,
+        arena_strategy: 0,
+    };
+    // SAFETY: The v23 C layout is checked above. Both path strings live through registration.
+    unsafe {
+        let status = (ort::api().SessionOptionsAppendExecutionProvider_MIGraphX)(
+            builder.ptr_mut(),
+            ptr::from_ref(&options).cast(),
+        );
+        ort::error::status_to_result(status)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn build_session(bytes: &[u8], config: Config, dir: &Path) -> Result<Session> {
     let avail = std::thread::available_parallelism().map_or(3, |n| n.get());
     let intra_threads = match config {
@@ -455,12 +515,8 @@ pub(crate) fn build_session(bytes: &[u8], config: Config, dir: &Path) -> Result<
             fixed,
             vram_mib,
         } => {
-            // Preserve verified FP32 models and avoid multi-minute exhaustive tuning.
-            let mut mgx = MIGraphX::default()
-                .with_device_id(device)
-                .with_fp16(false)
-                .with_int8(false)
-                .with_exhaustive_tune(false);
+            let mut save = None;
+            let mut load = None;
             if fixed
                 && let Some(cache_dir) =
                     crate::still::migraphx_cache_dir().and_then(|d| prepare_trt_cache_in(&d, true))
@@ -476,15 +532,15 @@ pub(crate) fn build_session(bytes: &[u8], config: Config, dir: &Path) -> Result<
                         .symlink_metadata()
                         .is_ok_and(|m| m.file_type().is_file())
                     {
-                        mgx = mgx.with_load_model(file_str);
+                        load = Some(std::ffi::CString::new(file_str)?);
                     } else {
-                        mgx = mgx.with_save_model(file_str);
+                        save = Some(std::ffi::CString::new(file_str)?);
                     }
                     active_bounded_cache = Some(cache_dir);
                     active_migraphx_file = Some(file);
                 }
             }
-            builder = builder.with_execution_providers([mgx.build().error_on_failure()])?;
+            append_migraphx(&mut builder, device, save.as_deref(), load.as_deref())?;
         }
         Config::OpenVino {
             gpu_index,

@@ -47,3 +47,22 @@
 	background: var(--accent);
 	color: var(--on);
 }
+.gpu-runtime {
+	grid-template-columns: minmax(0, 1fr);
+	overflow-wrap: anywhere;
+}
+.gpu-runtime > :empty {
+	display: none;
+}
+.gpu-transfer {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+	width: 100%;
+	font-size: 13px;
+}
+.gpu-transfer progress {
+	flex: 1 1 80px;
+	min-width: 60px;
+}

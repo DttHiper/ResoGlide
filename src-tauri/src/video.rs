@@ -180,10 +180,13 @@ pub fn open(app: &AppHandle, ws: &mut Workspace, path: PathBuf) -> Reply<Info> {
     };
     Ok(info)
 }
+fn is_checkpoint_visible(state: VideoJobState) -> bool {
+    !matches!(state, VideoJobState::Completed | VideoJobState::Cancelled)
+}
 fn manifest(store: &VideoWorkspace, id: &str, path: &Path) -> Reply<VideoJobManifest> {
     let m =
         load_manifest(&store.job_dir(id).map_err(err)?, &VideoLimits::default()).map_err(err)?;
-    if m.job_id != id || m.source.path != path || m.state == VideoJobState::Completed {
+    if m.job_id != id || m.source.path != path || !is_checkpoint_visible(m.state) {
         return Err("video_job:".into());
     }
     Ok(m)
@@ -204,13 +207,29 @@ pub async fn video_jobs(app: AppHandle, discard: Option<String>) -> Reply<Vec<Jo
             .map_err(err)?
             .into_iter()
             .filter_map(|id| {
-                let m = manifest(&store, &id, &ws.source).ok()?;
+                let raw = store
+                    .job_dir(&id)
+                    .ok()
+                    .and_then(|dir| load_manifest(&dir, &VideoLimits::default()).ok())?;
+                if raw.job_id == id
+                    && raw.source.path == ws.source
+                    && raw.state == VideoJobState::Cancelled
+                {
+                    let _ = store.cleanup_job(&id);
+                    return None;
+                }
+                if raw.job_id != id
+                    || raw.source.path != ws.source
+                    || !is_checkpoint_visible(raw.state)
+                {
+                    return None;
+                }
                 Some(Job {
                     id,
-                    path: m.output.output_path.display().to_string(),
-                    frames: m.completed_frames(),
-                    model: m.model.model_id,
-                    resume: !matches!(m.state, VideoJobState::Cancelled | VideoJobState::Failed),
+                    path: raw.output.output_path.display().to_string(),
+                    frames: raw.completed_frames(),
+                    model: raw.model.model_id,
+                    resume: raw.state != VideoJobState::Failed,
                 })
             })
             .collect())
@@ -405,19 +424,23 @@ pub async fn process_video(
         crate::payload::private_config(&app.path().resource_dir().map_err(err)?)?;
         let start = history::now();
         let timer = Instant::now();
-        let report = |p: VideoProgress| {
-            let _ = app.emit(
-                "video-progress",
-                (
-                    format!("{:?}", p.stage),
-                    p.completed_frames,
-                    p.total_frames,
-                    p.eta_secs,
-                    p.provider,
-                ),
-            );
-        };
+        let mut active_job = rec.job_id.clone();
         let result = (|| -> Reply<(String, Codecs)> {
+            let report = |p: VideoProgress| {
+                if let Some(id) = p.job_id.as_ref() {
+                    active_job = Some(id.clone());
+                }
+                let _ = app.emit(
+                    "video-progress",
+                    (
+                        format!("{:?}", p.stage),
+                        p.completed_frames,
+                        p.total_frames,
+                        p.eta_secs,
+                        p.provider,
+                    ),
+                );
+            };
             if spatial {
                 let lib = Library::new(app)?;
                 let _lease = lib.lease()?;
@@ -462,6 +485,16 @@ pub async fn process_video(
                 Ok((result.provider, Codecs::new(result.decoder, result.encode)))
             }
         })();
+        if matches!(&result, Err(e) if e == "Cancelled")
+            && let Some(id) = active_job.as_deref()
+            && store
+                .job_dir(id)
+                .ok()
+                .and_then(|dir| load_manifest(&dir, &VideoLimits::default()).ok())
+                .is_some_and(|m| m.state == VideoJobState::Cancelled)
+        {
+            let _ = store.cleanup_job(id);
+        }
         let record = history::Record {
             id: String::new(),
             start,
@@ -516,4 +549,13 @@ fn validate_desktop_rate() {
             .unwrap()
             .is_rife()
     );
+}
+#[test]
+fn user_cancelled_jobs_are_hidden_from_checkpoints() {
+    assert!(!is_checkpoint_visible(VideoJobState::Cancelled));
+    assert!(!is_checkpoint_visible(VideoJobState::Completed));
+    assert!(is_checkpoint_visible(VideoJobState::Running));
+    assert!(is_checkpoint_visible(VideoJobState::Finalizing));
+    assert!(is_checkpoint_visible(VideoJobState::Interrupted));
+    assert!(is_checkpoint_visible(VideoJobState::Resumable));
 }

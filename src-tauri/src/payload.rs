@@ -12,9 +12,9 @@ use std::{
 };
 
 #[derive(Deserialize)]
-struct FilePin {
-    bytes: u64,
-    sha256: String,
+pub(crate) struct FilePin {
+    pub bytes: u64,
+    pub sha256: String,
 }
 #[derive(Deserialize)]
 struct Library {
@@ -31,17 +31,29 @@ struct Pair {
 #[derive(Deserialize)]
 struct Payload {
     library: Library,
+    #[serde(default)]
+    companions: Vec<Library>,
+    #[serde(rename = "hostLibrary")]
+    host_library: Option<Library>,
     #[cfg(not(feature = "private-media"))]
     media: Option<Pair>,
 }
 fn native() -> Result<Payload, String> {
-    serde_json::from_str::<HashMap<String, Payload>>(include_str!("../payload.json"))
-        .expect("compiled payload pins")
-        .remove(env!("RESOGLIDE_TARGET"))
-        .ok_or_else(|| format!("runtime_load:{}", env!("RESOGLIDE_TARGET")))
+    let mut payload =
+        serde_json::from_str::<HashMap<String, Payload>>(include_str!("../payload.json"))
+            .expect("compiled payload pins")
+            .remove(env!("RESOGLIDE_TARGET"))
+            .ok_or_else(|| format!("runtime_load:{}", env!("RESOGLIDE_TARGET")))?;
+    if cfg!(feature = "host-runtime")
+        && let Some(host) = payload.host_library.take()
+    {
+        payload.library = host;
+        payload.companions.clear();
+    }
+    Ok(payload)
 }
 
-fn verify(path: &Path, pin: &FilePin) -> bool {
+pub(crate) fn verify(path: &Path, pin: &FilePin) -> bool {
     path.is_absolute()
         && fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() == pin.bytes)
         && sha256_file_streaming_uninterruptible(path)
@@ -49,7 +61,11 @@ fn verify(path: &Path, pin: &FilePin) -> bool {
 }
 
 pub fn runtime(resources: &Path) -> Result<PathBuf, String> {
-    let lib = native()?.library;
+    let Payload {
+        library: lib,
+        companions,
+        ..
+    } = native()?;
     let root = resources.join("inference");
     let dir = root.join("lib");
     let path = dir.join(lib.name);
@@ -60,8 +76,10 @@ pub fn runtime(resources: &Path) -> Result<PathBuf, String> {
         || root.is_symlink()
         || dir.is_symlink()
         || !verify(&path, &lib.pin)
-        || (cfg!(feature = "host-runtime")
-            && fs::read_dir(&dir).map_or(true, |entries| entries.count() != 1))
+        || companions
+            .iter()
+            .any(|item| !verify(&dir.join(&item.name), &item.pin))
+        || fs::read_dir(&dir).map_or(true, |entries| entries.count() != 1 + companions.len())
     {
         return Err(format!("runtime_invalid:{}", path.display()));
     }
@@ -382,12 +400,19 @@ mod tests {
         fs::create_dir_all(resources.join("inference/lib")).unwrap();
         let name = Path::new("inference/lib").join(native().unwrap().library.name);
         fs::copy(root.join(&name), resources.join(&name)).unwrap();
+        for item in native().unwrap().companions {
+            let relative = Path::new("inference/lib").join(item.name);
+            assert!(runtime(&resources).is_err());
+            fs::copy(root.join(&relative), resources.join(&relative)).unwrap();
+        }
         let path = runtime(&resources).unwrap();
         let local = tmp.path().join("user");
-        import_runtime(&local, &path).unwrap();
-        let installed = runtime(&local.join("verified-runtime")).unwrap();
-        assert_ne!(installed, path);
-        import_runtime(&local, &path).unwrap();
+        if native().unwrap().companions.is_empty() {
+            import_runtime(&local, &path).unwrap();
+            let installed = runtime(&local.join("verified-runtime")).unwrap();
+            assert_ne!(installed, path);
+            import_runtime(&local, &path).unwrap();
+        }
         let mut bytes = fs::read(&path).unwrap();
         bytes[0] ^= 1;
         fs::write(&path, &bytes).unwrap();
@@ -434,11 +459,19 @@ mod tests {
             path
         };
         let path = if cfg!(feature = "host-runtime") {
-            installed
+            runtime(&local.join("verified-runtime")).unwrap()
         } else {
             path
         };
-        still::init_packaged_runtime(&path).unwrap();
+        crate::assets::load_default(&path, None).unwrap();
+        if cfg!(all(windows, not(feature = "host-runtime"))) {
+            assert!(
+                resoglide_core::provider::hardware_summary(None)
+                    .available_providers
+                    .iter()
+                    .any(|p| p == "DirectML")
+            );
+        }
         let spec = &models::CATALOG[0];
         let dir = tmp.path().join("inference/models");
         let source = fs::File::open(fixtures.join("native/model.onnx")).unwrap();

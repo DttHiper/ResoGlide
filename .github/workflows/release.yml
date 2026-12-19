@@ -7,15 +7,16 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag (e.g. v1.0.0)
+        description: Existing release tag (select the same tag as the workflow ref)
         required: true
-        default: v1.0.0
+        default: v1.1.0
 
 permissions:
   contents: read
 
 jobs:
   build:
+    if: github.ref_type == 'tag' && (github.event_name == 'push' || inputs.tag == github.ref_name)
     strategy:
       fail-fast: false
       matrix:
@@ -63,6 +64,10 @@ jobs:
           url=$(node -p "require('./src-tauri/payload.json')['$host'].source")
           mkdir -p target release-out
           curl --proto '=https' --proto-redir '=https' -fsSL "$url" -o target/ort.archive
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            dml=$(node -p "require('./src-tauri/payload.json')['$host'].directml.source")
+            curl --proto '=https' --proto-redir '=https' -fsSL "$dml" -o target/directml.nupkg
+          fi
           py=python3
           if [[ "$RUNNER_OS" == Windows ]]; then py=python; fi
           "$py" -B scripts/test_license_audit.py
@@ -96,9 +101,7 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
-          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
-            TAG="${{ inputs.tag }}"
-          fi
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
 
           python3 -B scripts/package_release.py manifest \
@@ -107,34 +110,37 @@ jobs:
             --repo "${GITHUB_REPOSITORY}" \
             --out release-assets/latest.json
 
-          sed 's/^          //' > release-notes.md <<EOF
-          ## ResoGlide ${TAG}
+          cat > release-notes.md <<'EOF'
+          ## GPU acceleration on Windows and Linux
 
-          ### Highlights
+          - **Windows x64** includes DirectML for compatible NVIDIA, AMD and Intel GPUs. Use Automatic mode with a DirectX 12 driver and the x64 VC++ v14 runtime.
+          - **Linux x64** keeps the CPU runtime in both packages. Link a trusted, provider-enabled ONNX Runtime 1.23.x for AMD MIGraphX or Intel OpenVINO offline.
+          - **NVIDIA on Windows and Linux** can download ONNX Runtime GPU 1.23.2 under **Settings → Dependency setup → GPU runtime**. ResoGlide verifies the archive and installed files with SHA-256. CUDA 12 and cuDNN 9 must already be installed. Restart after changing the runtime. **Restore default** switches back to DirectML or CPU.
+          - **Apple Silicon** continues to use Core ML. Cancelled video jobs no longer appear in the recovery list. Mac and Windows update signatures now include the release version.
 
-          - **Offline AI Upscaling:** Local FP32 ONNX upscaling with three verified Real-ESRGAN models (\`x4plus Anime 6B\`, \`x2plus\`, \`x4plus\`) for still images, GIFs, animated WebP, and videos.
-          - **AI Frame Interpolation:** Optical-flow video frame interpolation powered by **RIFE v4.25 Lite** (up to 120 FPS, CFR and VFR) with automatic classic CPU motion fallback.
-          - **Hardware Acceleration:** Unified \`Automatic\`, \`GPU + CPU\`, and \`CPU only\` modes across Apple Silicon Core ML, NVIDIA TensorRT/CUDA, Windows DirectML, Linux AMD MIGraphX, and Intel OpenVINO GPU.
-          - **Video Workspace & Recovery:** Shell-free external FFmpeg 6+ streaming pipeline with lossless checkpointing, crash recovery, audio preservation, and rational A/V sync.
-          - **Batch Queue & Local History:** Sequential processing for up to 100 files with persistent queue recovery, split-slider comparison, and local-only history.
-          - **Verified Updates & Privacy:** Zero accounts, telemetry, or cloud inference; Minisign-verified Tauri v2 updates and SHA-256 verified in-app model downloads or offline import.
+          ## Türkçe
 
-          ### Downloads
+          Windows x64 paketinde uyumlu NVIDIA, AMD ve Intel kartları için DirectML hazır gelir. Linux x64 paketleri CPU ile başlar. AMD MIGraphX ve Intel OpenVINO destekli sistem kitaplıklarını çevrimdışı bağlayabilirsiniz. Apple Silicon, Core ML kullanmaya devam eder.
 
-          - **macOS (Apple Silicon):** \`ResoGlide-macOS-arm64.dmg\` — Open the disk image and drag \`ResoGlide.app\` to \`Applications\`.
-          - **Windows (x64):** \`ResoGlide-Windows-x64-setup.exe\` — Run the installer to install ResoGlide.
-          - **Linux (x64 · Debian/Ubuntu):** \`ResoGlide-Linux-x64.deb\` — Install with \`sudo apt install ./ResoGlide-Linux-x64.deb\`.
-          - **Linux (x64 · Fedora/RHEL):** \`ResoGlide-Linux-x64.rpm\` — Install with \`sudo dnf install ./ResoGlide-Linux-x64.rpm\`.
+          Windows ve Linux’ta NVIDIA için **Ayarlar → Bağımlılık kurulumu → GPU Çalışma Zamanı** bölümünden SHA-256 doğrulamalı ONNX Runtime GPU 1.23.2 paketini indirebilirsiniz. CUDA 12 ve cuDNN 9 gerekir. Değişiklikten sonra uygulamayı kapatıp yeniden açın. İptal edilen videolar artık kurtarma listesinde görünmez. Mac ve Windows güncelleme imzaları sürüm numarasını da içerir.
 
-          ### Installation Notes
+          ## Downloads · İndirme
 
-          - **macOS:** After dragging \`ResoGlide.app\` to \`Applications\`, if macOS shows *"ResoGlide is damaged and can't be opened"* (because the app is unsigned/unnotarized), run once in Terminal:
-            \`\`\`zsh
-            xattr -cr /Applications/ResoGlide.app
-            \`\`\`
-          - **Windows:** If SmartScreen appears when running the installer, click **More info → Run anyway**.
-          - **AI Models & FFmpeg:** After launching ResoGlide, open **Manage models** to download or import AI models locally, and **Settings → Dependency setup** if you want to enable video processing with local FFmpeg 6+.
+          | Platform | Installer |
+          | --- | --- |
+          | macOS Apple Silicon | `ResoGlide-macOS-arm64.dmg` |
+          | Windows x64 | `ResoGlide-Windows-x64-setup.exe` |
+          | Debian / Ubuntu x64 | `ResoGlide-Linux-x64.deb` |
+          | Fedora / RHEL x64 | `ResoGlide-Linux-x64.rpm` |
+
+          [Installation and GPU setup](https://github.com/DttHiper/ResoGlide/blob/v1.1.0/README.md) · [Kurulum ve GPU ayarları](https://github.com/DttHiper/ResoGlide/blob/v1.1.0/README.tr.md)
+
+          ### SHA-256
+
+          ```text
           EOF
+          (cd release-assets && sha256sum ResoGlide-*.{dmg,exe,deb,rpm}) >> release-notes.md
+          echo '```' >> release-notes.md
 
       - name: Publish GitHub Release
         env:
@@ -150,10 +156,11 @@ jobs:
             release-assets/latest.json
           )
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            # Preserve an existing draft until its installer checks are complete.
             gh release upload "$RELEASE_TAG" "${ASSETS[@]}" --clobber
-            gh release edit "$RELEASE_TAG" --title "ResoGlide $RELEASE_TAG" --notes-file release-notes.md --latest
+            gh release edit "$RELEASE_TAG" --title "ResoGlide $RELEASE_TAG" --notes-file release-notes.md
           else
-            gh release create "$RELEASE_TAG" "${ASSETS[@]}" \
+            gh release create "$RELEASE_TAG" --verify-tag "${ASSETS[@]}" \
               --title "ResoGlide $RELEASE_TAG" \
               --notes-file release-notes.md \
               --latest

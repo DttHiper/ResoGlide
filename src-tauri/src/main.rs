@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod assets;
+mod gpu;
 mod history;
 mod library;
 mod media;
@@ -479,6 +480,8 @@ fn main() {
             frame_pair,
             hardware_status,
             setup::dependencies,
+            gpu::gpu_runtime,
+            gpu::cancel_gpu_install,
             setup::installation_guide,
             native_theme,
             open_image,

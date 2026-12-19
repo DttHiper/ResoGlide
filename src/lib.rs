@@ -7,6 +7,7 @@ pub mod media;
 pub mod models;
 pub mod provider;
 pub mod resolution;
+pub mod runtime_probe;
 pub mod still;
 mod tiles;
 

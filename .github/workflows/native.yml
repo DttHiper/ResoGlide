@@ -60,8 +60,8 @@ jobs:
             sha: 1fa4dcaef22f6f7d5cd81b28c2800414350c10116f5fdd46a2160082551c5f9b
             library: libonnxruntime.so.1.23.2
           - os: windows-2025
-            archive: onnxruntime-win-x64-1.23.2.zip
-            sha: 0b38df9af21834e41e73d602d90db5cb06dbd1ca618948b8f1d66d607ac9f3cd
+            archive: ort.nupkg
+            sha: a33ec2382b3c440bab74042a135733bb6e5085f293b908d3997688a58fe307e7
             library: onnxruntime.dll
     runs-on: ${{ matrix.os }}
     steps:
@@ -93,7 +93,15 @@ jobs:
           mkdir "$fixtures/native"
           cd "$fixtures/native"
           archive=${{ matrix.archive }}
-          curl -fsSL "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/$archive" -o "$archive"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            pins="$GITHUB_WORKSPACE/src-tauri/payload.json"
+            url=$(node -p "require(process.argv[1])['x86_64-pc-windows-msvc'].source" "$pins")
+            dml=$(node -p "require(process.argv[1])['x86_64-pc-windows-msvc'].directml.source" "$pins")
+            curl --proto '=https' --proto-redir '=https' -fsSL "$dml" -o directml.nupkg
+          else
+            url="https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/$archive"
+          fi
+          curl --proto '=https' --proto-redir '=https' -fsSL "$url" -o "$archive"
           curl -fsSL 'https://huggingface.co/skillsafe-ai/realesrgan-x4plus-anime-6b/resolve/c001be50fae1c7a2bae8b2b4dec5e6fcbdbcca96/model.onnx' -o model.onnx
           curl -fsSL 'https://huggingface.co/skillsafe-ai/realesrgan-x2plus/resolve/8166b63ed4baafea3c2867a01050c6af919527d7/model.onnx' -o 2model.onnx
           curl -fsSL 'https://huggingface.co/skillsafe-ai/realesrgan-x4plus/resolve/107475e49b7d46412cc966481efccc3500955801/model.onnx' -o 4model.onnx

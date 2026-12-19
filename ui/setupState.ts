@@ -77,3 +77,64 @@ export function toolError(code: string, tr: boolean) {
 			: "Tools failed to run. Verify the installation and retry.")
 	);
 }
+
+export type GpuKind = "default" | "cuda" | "migraphx" | "openvino";
+export type GpuStatus = {
+	active: GpuKind | null;
+	selected: GpuKind;
+	restart: boolean;
+	issue: string | null;
+	bytes: number;
+	cached: boolean;
+};
+
+export function gpuName(kind: GpuKind, windows: boolean) {
+	return {
+		default: windows ? "DirectML" : "CPU",
+		cuda: "NVIDIA CUDA",
+		migraphx: "AMD MIGraphX",
+		openvino: "Intel OpenVINO",
+	}[kind];
+}
+
+export function gpuError(code: string, tr: boolean) {
+	const messages: Record<string, string[]> = {
+		network: [
+			"Download failed. Check the connection and retry.",
+			"İndirme başarısız. Bağlantını kontrol edip tekrar dene.",
+		],
+		storage: [
+			"Check free space and app data permissions.",
+			"Boş alanı ve uygulama verisi izinlerini kontrol et.",
+		],
+		invalid: [
+			"Size or SHA-256 mismatch. Retry the download.",
+			"Boyut veya SHA-256 eşleşmedi. Tekrar indir.",
+		],
+		unsafe: [
+			"Select a system library owned by root in /usr/lib, /usr/lib64 or /opt.",
+			"/usr/lib, /usr/lib64 veya /opt altında root kullanıcısına ait bir sistem kitaplığı seç.",
+		],
+		changed: [
+			"The saved runtime could not be verified. Select it again or restore the default.",
+			"Kayıtlı çalışma zamanı doğrulanamadı. Tekrar seç veya varsayılana dön.",
+		],
+		cuda: [
+			"CUDA could not load. Check your NVIDIA driver, CUDA 12 and cuDNN 9.",
+			"CUDA yüklenemedi. NVIDIA sürücüsünü, CUDA 12 ve cuDNN 9 kurulumunu kontrol et.",
+		],
+		provider: [
+			"Select a compatible ONNX Runtime 1.23.x build with the requested provider and its dependencies.",
+			"Seçtiğin sağlayıcıyı içeren ONNX Runtime 1.23.x kitaplığını seç ve bağımlılıklarını kontrol et.",
+		],
+		runtime: [
+			"Repair the application installation and check system dependencies.",
+			"Uygulama kurulumunu onar ve sistem bağımlılıklarını kontrol et.",
+		],
+		cancelled: ["Installation cancelled", "Kurulum iptal edildi"],
+	};
+	return (
+		messages[code]?.[tr ? 1 : 0] ??
+		(tr ? "İşlem tamamlanamadı. Tekrar dene." : "Operation failed. Try again.")
+	);
+}

@@ -146,48 +146,62 @@ pub(crate) fn capabilities() -> &'static Capabilities {
         let windows_x64 = cfg!(all(target_os = "windows", target_arch = "x86_64"));
         let linux_x64 = cfg!(all(target_os = "linux", target_arch = "x86_64"));
         let runtime_dir = crate::still::runtime_dir();
-        let x64_gpu = (windows_x64 || linux_x64) && runtime_dir.is_some();
+        let x64 = windows_x64 || linux_x64;
+        let mut probe = if apple_silicon || x64 {
+            crate::hardware::probe(runtime_dir)
+        } else {
+            Probe::default()
+        };
+        use crate::still::{PACKAGED, PackagedProvider};
+        let packaged = PACKAGED.get();
+        if let Some(selected) = packaged {
+            // A system build can expose additional EPs. Only the linked provider
+            // and its verified sidecars are eligible in a packaged application.
+            probe.openvino_plugin = match selected {
+                PackagedProvider::OpenVino(path) => path.clone(),
+                _ => None,
+            };
+        }
+        let nvidia = x64 && matches!(packaged, None | Some(PackagedProvider::Cuda));
         Capabilities {
             apple_silicon,
             windows_x64,
             linux_x64,
-            probe: if apple_silicon || x64_gpu {
-                crate::hardware::probe(runtime_dir)
-            } else {
-                Probe::default()
-            },
+            probe,
             coreml: if apple_silicon {
                 CoreML::default().is_available().map_err(|e| e.to_string())
             } else {
                 Ok(false)
             },
-            cuda: if x64_gpu {
+            cuda: if nvidia {
                 CUDA::default().is_available().map_err(|e| e.to_string())
             } else {
                 Ok(false)
             },
-            tensorrt: if x64_gpu {
+            tensorrt: if nvidia {
                 TensorRT::default()
                     .is_available()
                     .map_err(|e| e.to_string())
             } else {
                 Ok(false)
             },
-            directml: if windows_x64 {
+            directml: if let Some(error) = crate::still::DIRECTML_ERROR.get() {
+                Err(error.clone())
+            } else if windows_x64 {
                 DirectML::default()
                     .is_available()
                     .map_err(|e| e.to_string())
             } else {
                 Ok(false)
             },
-            migraphx: if linux_x64 {
+            migraphx: if linux_x64 && matches!(packaged, None | Some(PackagedProvider::MiGraphX)) {
                 MIGraphX::default()
                     .is_available()
                     .map_err(|e| e.to_string())
             } else {
                 Ok(false)
             },
-            openvino: if x64_gpu {
+            openvino: if x64 && matches!(packaged, None | Some(PackagedProvider::OpenVino(None))) {
                 OpenVINO::default()
                     .is_available()
                     .map_err(|e| e.to_string())
@@ -1771,6 +1785,72 @@ mod tests {
                 device: 0,
                 fixed: true,
                 vram_mib: 2048
+            }
+        );
+    }
+
+    #[test]
+    fn windows_nvidia_is_reported_and_uses_directml_when_cuda_ep_absent() {
+        let probe = Probe {
+            adapter: Some("NVIDIA GeForce RTX 4070 (sm_8.9, 12288 MiB, tensor_cores=yes)".into()),
+            nvidia_present: true,
+            cuda_driver: Some(12060),
+            gpus: vec![gpu(0, "NVIDIA GeForce RTX 4070", (8, 9), 12288)],
+            dxgi_adapters: vec![DxgiAdapter {
+                id: 0,
+                name: "NVIDIA GeForce RTX 4070".into(),
+                vendor_id: VENDOR_NVIDIA,
+                device_id: 0x2786,
+                dedicated_vram_bytes: 12288 << 20,
+                shared_mem_bytes: 16384 << 20,
+                software: false,
+            }],
+            ..Probe::default()
+        };
+
+        // CPU-only runtime still reports detected NVIDIA hardware honestly.
+        let cpu_only = Capabilities {
+            apple_silicon: false,
+            windows_x64: true,
+            linux_x64: false,
+            probe: probe.clone(),
+            coreml: Ok(false),
+            cuda: Ok(false),
+            tensorrt: Ok(false),
+            directml: Ok(false),
+            migraphx: Ok(false),
+            openvino: Ok(false),
+        };
+        let cpu_summary = cpu_only.summary();
+        assert_eq!(
+            cpu_summary.detected_devices,
+            vec!["NVIDIA GeForce RTX 4070"]
+        );
+        assert!(!cpu_summary.accelerator_ready);
+        assert!(
+            cpu_summary
+                .notes
+                .iter()
+                .any(|n| n.contains("CUDA unavailable"))
+        );
+
+        // DirectML runtime accelerates NVIDIA GPUs automatically when CUDA EP is absent.
+        let dml_caps = Capabilities {
+            directml: Ok(true),
+            ..cpu_only
+        };
+        let dml_summary = dml_caps.summary();
+        assert_eq!(
+            dml_summary.detected_devices,
+            vec!["NVIDIA GeForce RTX 4070"]
+        );
+        assert!(dml_summary.accelerator_ready);
+        assert_eq!(
+            dml_caps.select(Preference::Automatic, PHOTO).config,
+            Config::DirectMl {
+                device: 0,
+                fixed: true,
+                discrete: true
             }
         );
     }

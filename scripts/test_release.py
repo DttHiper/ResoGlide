@@ -1,4 +1,5 @@
 """Offline public release packaging and manifest invariants."""
+import base64
 import json
 from pathlib import Path
 import tempfile
@@ -8,7 +9,31 @@ from unittest.mock import patch
 import package_release as package
 
 
+def sample_signature(fields):
+    text = f"untrusted comment: sample\ndata\ntrusted comment: timestamp:1\t{fields}\nsignature\n"
+    return base64.b64encode(text.encode()).decode()
+
+
 class ReleaseTests(unittest.TestCase):
+    def test_directml_only_in_windows_payload(self):
+        target = "x86_64-pc-windows-msvc"
+        pins = package.PINS[target]
+        self.assertEqual(pins["version"], "1.23.0")
+        self.assertEqual({i["name"] for i in pins["companions"]},
+                         {"DirectML.dll", "onnxruntime_providers_shared.dll"})
+        for other, spec in package.PINS.items():
+            if other != target:
+                self.assertNotIn("companions", spec)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "inference/lib").mkdir(parents=True)
+            for item in pins["companions"]:
+                path = root / "inference/lib" / item["name"]
+                path.write_bytes(b"untrusted")
+                with self.assertRaisesRegex(ValueError, "Unapproved"):
+                    package.scan(root, target=target)
+                path.unlink()
+
     def test_release_config_invariants(self):
         for target in package.TARGET_FORMATS:
             package.validate_release_config(target)
@@ -50,45 +75,63 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Unexpected bundled WebView2"):
                 package.verify_no_evergreen(root)
 
+    def test_signer_binds_version(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(package, "run") as invoke:
+            path = Path(tmp) / "test.bin"
+            sig = sample_signature("version:1.1.0")
+            Path(str(path) + ".sig").write_text(sig)
+            self.assertEqual(package.sign_file(path, "sample", "1.1.0"), sig)
+            self.assertEqual(invoke.call_args.args[-3:], ("--app-version", "1.1.0", str(path)))
+        for fields in ("file:test", "version:1.0.0", "version:1.1.0\tversion:1.0.0"):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                package.check_signed_version(sample_signature(fields), "1.1.0")
+
     def test_manifest_generation(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            mac = root / "ResoGlide.app.tar.gz"
+            win = root / "ResoGlide-Windows-x64-setup.exe"
+            mac.write_bytes(b"mac")
+            win.write_bytes(b"win")
             (root / "release-meta-aarch64-apple-darwin.json").write_text(json.dumps({
                 "target": "aarch64-apple-darwin",
-                "version": "1.0.0",
+                "version": "1.1.0",
                 "files": {},
                 "updater": {
                     "platform": "darwin-aarch64",
                     "file": "ResoGlide.app.tar.gz",
-                    "signature": "sig-mac",
-                    "sha256": "a" * 64,
-                    "size": 1234,
+                    "signature": sample_signature("version:1.1.0"),
+                    "sha256": package.file_record(mac)["sha256"],
+                    "size": mac.stat().st_size,
                 },
             }))
             (root / "release-meta-x86_64-pc-windows-msvc.json").write_text(json.dumps({
                 "target": "x86_64-pc-windows-msvc",
-                "version": "1.0.0",
+                "version": "1.1.0",
                 "files": {},
                 "updater": {
                     "platform": "windows-x86_64",
                     "file": "ResoGlide-Windows-x64-setup.exe",
-                    "signature": "sig-win",
-                    "sha256": "b" * 64,
-                    "size": 5678,
+                    "signature": sample_signature("version:1.1.0"),
+                    "sha256": package.file_record(win)["sha256"],
+                    "size": win.stat().st_size,
                 },
             }))
             out = root / "latest.json"
-            package.build_manifest(root, "v1.0.0", "DttHiper/ResoGlide", out)
+            package.build_manifest(root, "v1.1.0", "DttHiper/ResoGlide", out)
             manifest = json.loads(out.read_text(encoding="utf-8"))
-            self.assertEqual(manifest["version"], "1.0.0")
+            self.assertEqual(manifest["version"], "1.1.0")
             self.assertEqual(
                 manifest["platforms"]["darwin-aarch64"]["url"],
-                "https://github.com/DttHiper/ResoGlide/releases/download/v1.0.0/ResoGlide.app.tar.gz",
+                "https://github.com/DttHiper/ResoGlide/releases/download/v1.1.0/ResoGlide.app.tar.gz",
             )
             self.assertEqual(
                 manifest["platforms"]["windows-x86_64"]["url"],
-                "https://github.com/DttHiper/ResoGlide/releases/download/v1.0.0/ResoGlide-Windows-x64-setup.exe",
+                "https://github.com/DttHiper/ResoGlide/releases/download/v1.1.0/ResoGlide-Windows-x64-setup.exe",
             )
+            win.write_bytes(b"bad")
+            with self.assertRaisesRegex(ValueError, "Updater file mismatch"):
+                package.build_manifest(root, "v1.1.0", "DttHiper/ResoGlide", out)
 
     def test_release_workflow(self):
         flow = (package.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
