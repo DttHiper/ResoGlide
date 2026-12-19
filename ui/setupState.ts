@@ -99,6 +99,23 @@ export function gpuName(kind: GpuKind, windows: boolean) {
 }
 
 export function gpuError(code: string, tr: boolean) {
+	const dll = /^cuda:(missing|load):(cu[a-z0-9_]+\.dll)$/i.exec(code);
+	if (dll) {
+		const [, reason, name] = dll;
+		const component = name.startsWith("cudnn")
+			? tr
+				? "CUDA 12 için cuDNN 9"
+				: "cuDNN 9 for CUDA 12"
+			: "CUDA Toolkit 12";
+		if (reason === "missing") {
+			return tr
+				? `${name} bulunamadı. ${component} kurulumunu kontrol et. DLL klasörünü PATH’e ekleyip ResoGlide’ı yeniden aç.`
+				: `${name} was not found. Check your ${component} installation. Add the DLL folder to PATH and reopen ResoGlide.`;
+		}
+		return tr
+			? `Windows ${name} dosyasını yükleyemedi. ${component} ve Visual C++ v14 (x64) kurulumlarını onar, ardından ResoGlide’ı yeniden aç.`
+			: `Windows could not load ${name}. Repair ${component} and Visual C++ v14 (x64), then reopen ResoGlide.`;
+	}
 	const messages: Record<string, string[]> = {
 		network: [
 			"Download failed. Check the connection and retry.",
@@ -123,6 +140,14 @@ export function gpuError(code: string, tr: boolean) {
 		cuda: [
 			"CUDA could not load. Check your NVIDIA driver, CUDA 12 and cuDNN 9.",
 			"CUDA yüklenemedi. NVIDIA sürücüsünü, CUDA 12 ve cuDNN 9 kurulumunu kontrol et.",
+		],
+		"cuda:driver": [
+			"No CUDA 12 compatible device is available. Check your NVIDIA driver and reopen ResoGlide.",
+			"CUDA 12 uyumlu bir aygıta erişilemedi. NVIDIA sürücüsünü kontrol et ve ResoGlide’ı yeniden aç.",
+		],
+		"cuda:runtime": [
+			"ONNX Runtime for CUDA could not start. Restore the default runtime or check system dependencies.",
+			"CUDA için ONNX Runtime başlatılamadı. Varsayılan çalışma zamanına dön veya sistem bağımlılıklarını kontrol et.",
 		],
 		provider: [
 			"Select a compatible ONNX Runtime 1.23.x build with the requested provider and its dependencies.",

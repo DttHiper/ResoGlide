@@ -25,7 +25,7 @@ const INVALID: &str = "invalid";
 const STORAGE: &str = "storage";
 static CANCEL: AtomicBool = AtomicBool::new(false);
 static UPDATED: AtomicBool = AtomicBool::new(false);
-static STARTUP: OnceLock<(Selection, Option<&'static str>)> = OnceLock::new();
+static STARTUP: OnceLock<(Selection, Option<String>)> = OnceLock::new();
 
 #[derive(Debug, Copy, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -108,7 +108,7 @@ impl Selection {
             Self::Default => assets::load_default(default, cache),
             Self::Cuda => {
                 let dir = Package::get(OS).ok_or(INVALID)?.verify(root)?;
-                still::init_cuda_runtime(&dir, cache).map_err(|_| "cuda".into())
+                still::init_cuda_runtime(&dir, cache)
             }
             Self::System(link) => {
                 link.verify()?;
@@ -144,9 +144,9 @@ pub fn init(app: &AppHandle, default: &Path, cache: Option<&Path>) -> Reply<()> 
         Err(error) => {
             assets::load_default(default, cache)?;
             let reason = match error.as_str() {
-                "cuda" => "cuda",
-                "provider" => "provider",
-                _ => "changed",
+                "cuda" | "provider" => error,
+                code if code.starts_with("cuda:") => error,
+                _ => "changed".into(),
             };
             (Selection::Default, Some(reason))
         }
@@ -169,7 +169,7 @@ pub fn status(app: &AppHandle) -> Option<Status> {
     } else if active.is_none() {
         Some("runtime")
     } else if saved != Some(Selection::Default) && !UPDATED.load(Ordering::Relaxed) {
-        active.and_then(|(_, issue)| *issue)
+        active.and_then(|(_, issue)| issue.as_deref())
     } else {
         None
     };
@@ -214,6 +214,8 @@ pub async fn gpu_runtime(app: AppHandle, action: Kind, download: bool) -> Reply<
         let selected = match action {
             Kind::Default => Some(Selection::Default),
             Kind::Cuda => {
+                #[cfg(windows)]
+                still::check_cuda_dependencies()?;
                 let package = Package::get(OS).ok_or(INVALID)?;
                 let mut last = 0;
                 let _ = app.emit("gpu-progress", 0_u64);

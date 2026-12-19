@@ -81,3 +81,22 @@ test("runtime labels separate the platform default from an optional selection", 
 		assert.notEqual(gpuError(code, true), gpuError(code, false));
 	}
 });
+
+test("Windows CUDA errors identify the dependency and suggest a fix in both languages", () => {
+	for (const tr of [true, false]) {
+		const missing = gpuError("cuda:missing:cublas64_12.dll", tr);
+		const load = gpuError("cuda:load:cublas64_12.dll", tr);
+		assert.match(missing, /cublas64_12\.dll/);
+		assert.match(missing, /CUDA Toolkit 12/);
+		assert.match(missing, /PATH/);
+		assert.match(load, /cublas64_12\.dll/);
+		assert.notEqual(missing, load);
+		assert.match(gpuError("cuda:missing:cudnn64_9.dll", tr), /cuDNN 9/);
+		assert.match(gpuError("cuda:driver", tr), /NVIDIA/);
+		assert.match(gpuError("cuda:runtime", tr), /ONNX Runtime/);
+		assert.doesNotMatch(
+			gpuError("cuda:load:C:\\private\\file.dll", tr),
+			/private/,
+		);
+	}
+});

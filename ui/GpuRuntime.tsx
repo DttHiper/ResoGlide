@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { type GpuKind, type GpuStatus, gpuError, gpuName } from "./setupState";
 
 export function GpuChoice({
@@ -67,7 +67,9 @@ export function GpuRuntime({
 	const [error, setError] = useState("");
 	const mb = (n: number) => Math.round(n / 1_000_000);
 	const downloading = action === "cuda";
-	const issue = error || status.issue;
+	const issue = action ? null : error || status.issue;
+	const issueId = useId();
+	const cudaIssue = issue?.startsWith("cuda:") || issue === "cuda";
 	const download =
 		!status.cached || issue === "invalid" || status.issue === "changed";
 	async function apply(kind: GpuKind) {
@@ -124,16 +126,16 @@ export function GpuRuntime({
 			</p>
 			<p>
 				{t(
-					"NVIDIA CUDA requires CUDA 12 and cuDNN 9 on your system.",
-					"NVIDIA CUDA için sistemde CUDA 12 ve cuDNN 9 kurulu olmalı.",
-				)}{" "}
-				ONNX Runtime 1.23.2 · SHA-256
+					"Install CUDA 12 and cuDNN 9 separately. ResoGlide downloads ONNX Runtime 1.23.2 for CUDA and verifies its SHA-256 checksum.",
+					"CUDA 12 ve cuDNN 9’u ayrıca kur. ResoGlide, CUDA destekli ONNX Runtime 1.23.2’yi indirir ve SHA-256 değerini doğrular.",
+				)}
 			</p>
 			<div className="model-actions">
 				{(status.selected !== "cuda" || status.issue) && (
 					<button
 						type="button"
 						className="action"
+						aria-describedby={cudaIssue ? issueId : undefined}
 						disabled={busy}
 						onClick={() => apply("cuda")}
 					>
@@ -160,16 +162,21 @@ export function GpuRuntime({
 			{downloading && (
 				<div className="gpu-transfer">
 					<progress
-						aria-label={t("CUDA download", "CUDA indirmesi")}
+						aria-label={t("CUDA setup", "CUDA kurulumu")}
 						max={status.bytes}
 						value={progress || undefined}
 					/>
 					<span>
 						{stopping
 							? t("Cancelling…", "İptal ediliyor…")
-							: progress === status.bytes || (status.cached && !progress)
-								? t("Verifying…", "Doğrulanıyor…")
-								: `${mb(progress ?? 0)} / ${mb(status.bytes)} MB`}
+							: win && progress === undefined
+								? t(
+										"Checking CUDA dependencies…",
+										"CUDA gereksinimleri kontrol ediliyor…",
+									)
+								: progress === status.bytes || (status.cached && !progress)
+									? t("Verifying…", "Doğrulanıyor…")
+									: `${mb(progress ?? 0)} / ${mb(status.bytes)} MB`}
 					</span>
 					<button
 						type="button"
@@ -225,7 +232,16 @@ export function GpuRuntime({
 				{issue === "cancelled" && <p>{gpuError(issue, tr)}</p>}
 			</div>
 			{issue && issue !== "cancelled" && (
-				<p role="alert">{gpuError(issue, tr)}</p>
+				<p role="alert" id={issueId}>
+					{gpuError(issue, tr)}
+					{cudaIssue &&
+						win &&
+						status.active === "default" &&
+						t(
+							" You can keep using DirectML.",
+							" DirectML ile devam edebilirsin.",
+						)}
+				</p>
 			)}
 		</section>
 	);

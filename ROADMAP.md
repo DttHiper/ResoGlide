@@ -2,6 +2,10 @@
 
 Official targets are **macOS Apple Silicon (arm64)**, **Windows x64**, and **Linux x64**.
 
+## v1.2.2
+
+- Windows detects CUDA 12 and cuDNN 9 in standard NVIDIA installation folders and checks dependencies before downloading the optional runtime. GPU settings identify missing or unloadable DLLs and explain how to continue with DirectML.
+
 ## v1.2.1
 
 - When a startup check finds an update, ResoGlide shows the installed version, the new version and the GitHub release notes before download.
