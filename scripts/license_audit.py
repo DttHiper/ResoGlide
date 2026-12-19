@@ -19,6 +19,7 @@ REVIEW_INPUTS = (
     "package-lock.json",
     "src-tauri/payload.json",
     "src-tauri/gpu.json",
+    "src-tauri/src/gpu/installer.rs",
     "src/models.rs",
     "licenses/WebView2-LICENSE.txt",
     "licenses/WebView2-NOTICE.txt",

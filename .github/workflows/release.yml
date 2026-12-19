@@ -9,7 +9,7 @@ on:
       tag:
         description: Existing release tag (select the same tag as the workflow ref)
         required: true
-        default: v1.2.2
+        default: v1.2.3
 
 permissions:
   contents: read
@@ -105,17 +105,17 @@ jobs:
           echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
 
           cat > release-notes.md <<'EOF'
-          ## CUDA setup on Windows
+          ## Guided CUDA setup on Windows
 
-          - ResoGlide now finds CUDA 12 and cuDNN 9 in standard NVIDIA installation folders even when they are missing from `PATH`.
-          - ResoGlide checks the driver and libraries before downloading the optional ONNX Runtime package or saving your CUDA selection. GPU settings name the DLL that Windows could not find or load.
-          - Install CUDA 12 and cuDNN 9 separately. If you already downloaded the runtime, reopen ResoGlide and select **Verify and use CUDA** to reuse it. You can also keep using **DirectML** without CUDA.
+          - Open **GPU settings** and select **Install missing components**. ResoGlide checks CUDA 12, cuDNN 9 and ONNX Runtime, then downloads only what is missing. Verified files are reused.
+          - ResoGlide checks each installer’s SHA-256 before opening it. Follow the Windows and NVIDIA prompts. The CUDA installer downloads additional files. Choose **CUDA 12.9** in cuDNN setup.
+          - Reopen ResoGlide after verification to enable CUDA. You can keep using **DirectML** without installing CUDA.
 
-          ## Windows’ta CUDA kurulumu
+          ## Windows’ta adım adım CUDA kurulumu
 
-          - ResoGlide artık CUDA 12 ve cuDNN 9’u `PATH` değişkeninde yer almasalar bile standart NVIDIA kurulum klasörlerinde bulabiliyor.
-          - ResoGlide, isteğe bağlı ONNX Runtime paketini indirmeden veya CUDA seçiminizi kaydetmeden önce sürücüyü ve kitaplıkları kontrol ediyor. GPU ayarlarında Windows’un bulamadığı veya yükleyemediği DLL’nin adı görünüyor.
-          - CUDA 12 ve cuDNN 9’u ayrıca kurun. Paketi daha önce indirdiyseniz ResoGlide’ı yeniden açıp **CUDA’yı doğrula ve kullan** seçeneğiyle mevcut paketi kullanabilirsiniz. CUDA kurmadan **DirectML** ile de devam edebilirsiniz.
+          - **GPU ayarları** bölümünde **Eksikleri kur** seçeneğine tıklayın. ResoGlide CUDA 12, cuDNN 9 ve ONNX Runtime’ı kontrol eder. Yalnızca eksikleri indirir ve doğrulanmış dosyaları yeniden kullanır.
+          - ResoGlide her yükleyiciyi açmadan önce SHA-256 değerini doğrular. Windows ve NVIDIA pencerelerindeki adımları izleyin. CUDA yükleyicisi ek dosyalar indirir. cuDNN kurulumunda **CUDA 12.9** seçeneğini kullanın.
+          - Doğrulamadan sonra CUDA’yı etkinleştirmek için ResoGlide’ı yeniden açın. CUDA kurmadan **DirectML** ile devam edebilirsiniz.
 
           ## Downloads · İndirme
 
@@ -126,7 +126,7 @@ jobs:
           | Debian / Ubuntu x64 | `ResoGlide-Linux-x64.deb` |
           | Fedora / RHEL x64 | `ResoGlide-Linux-x64.rpm` |
 
-          [Installation and GPU setup](https://github.com/DttHiper/ResoGlide/blob/v1.2.2/README.md) · [Kurulum ve GPU ayarları](https://github.com/DttHiper/ResoGlide/blob/v1.2.2/README.tr.md)
+          [Installation and GPU setup](https://github.com/DttHiper/ResoGlide/blob/v1.2.3/README.md) · [Kurulum ve GPU ayarları](https://github.com/DttHiper/ResoGlide/blob/v1.2.3/README.tr.md)
 
           ### SHA-256
 

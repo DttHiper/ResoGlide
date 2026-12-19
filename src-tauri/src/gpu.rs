@@ -1,5 +1,7 @@
 //! GPU selection is applied once per process, before the first ORT session.
 mod archive;
+#[cfg(any(windows, test))]
+mod installer;
 mod system;
 
 use crate::{
@@ -185,13 +187,70 @@ pub fn status(app: &AppHandle) -> Option<Status> {
     })
 }
 
+#[derive(Serialize, Deserialize)]
+pub struct Downloads {
+    toolkit: u64,
+    cudnn: u64,
+    runtime: u64,
+}
+
+#[tauri::command]
+pub async fn gpu_requirements(app: AppHandle) -> Reply<Downloads> {
+    #[cfg(windows)]
+    if supported() {
+        return tauri::async_runtime::spawn_blocking(move || installer::requirements(&root(&app)?))
+            .await
+            .map_err(|_| "runtime")?;
+    }
+    let _ = app;
+    Err("unsupported".into())
+}
+
+#[derive(Clone, Serialize)]
+struct Progress {
+    part: &'static str,
+    phase: &'static str,
+    received: u64,
+    total: u64,
+}
+
+fn stage(app: &AppHandle, part: &'static str, phase: &'static str, received: u64, total: u64) {
+    let _ = app.emit(
+        "gpu-progress",
+        Progress {
+            part,
+            phase,
+            received,
+            total,
+        },
+    );
+}
+
+fn progress<'a>(app: &'a AppHandle, part: &'static str, total: u64) -> impl FnMut(u64) + 'a {
+    stage(app, part, "download", 0, total);
+    let mut last = 0;
+    move |received| {
+        if received == total {
+            stage(app, part, "check", received, total);
+        } else if received - last >= 1024 * 1024 {
+            stage(app, part, "download", received, total);
+            last = received;
+        }
+    }
+}
+
 #[tauri::command]
 pub fn cancel_gpu_install() {
     CANCEL.store(true, Ordering::Relaxed);
 }
 
 #[tauri::command]
-pub async fn gpu_runtime(app: AppHandle, action: Kind, download: bool) -> Reply<Status> {
+pub async fn gpu_runtime(
+    app: AppHandle,
+    action: Kind,
+    download: bool,
+    approved: Option<Downloads>,
+) -> Reply<Status> {
     tauri::async_runtime::spawn_blocking(move || {
         if !supported() {
             return Err("unsupported".into());
@@ -214,17 +273,28 @@ pub async fn gpu_runtime(app: AppHandle, action: Kind, download: bool) -> Reply<
         let selected = match action {
             Kind::Default => Some(Selection::Default),
             Kind::Cuda => {
-                #[cfg(windows)]
-                still::check_cuda_dependencies()?;
                 let package = Package::get(OS).ok_or(INVALID)?;
-                let mut last = 0;
-                let _ = app.emit("gpu-progress", 0_u64);
-                package.install(&dir, download, &CANCEL, |n| {
-                    if n - last >= 1024 * 1024 || n == package.bytes() {
-                        let _ = app.emit("gpu-progress", n);
-                        last = n;
+                #[cfg(windows)]
+                {
+                    let plan = approved.ok_or("cuda:rescan")?;
+                    if download != (plan.runtime == package.bytes()) {
+                        return Err("cuda:rescan".into());
                     }
-                })?;
+                    installer::install(&app, &dir, &plan)?;
+                }
+                #[cfg(not(windows))]
+                let _ = approved;
+                if download {
+                    package.install(
+                        &dir,
+                        true,
+                        &CANCEL,
+                        progress(&app, "runtime", package.bytes()),
+                    )?;
+                } else {
+                    stage(&app, "runtime", "check", 0, 0);
+                    package.install(&dir, false, &CANCEL, |_| {})?;
+                }
                 Some(Selection::Cuda)
             }
             Kind::Migraphx | Kind::Openvino if OS == "linux" => {

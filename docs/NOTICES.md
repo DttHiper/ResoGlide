@@ -83,7 +83,7 @@ The Windows x64 installer includes the native x64 libraries from [Microsoft.ML.O
 
 Linux and macOS use Microsoft ONNX Runtime 1.23.2. Optional [Windows and Linux NVIDIA builds](https://github.com/microsoft/onnxruntime/releases/tag/v1.23.2) are downloaded directly from Microsoft on request and installed with their original `LICENSE` and `ThirdPartyNotices.txt`. The following system components remain subject to their respective licenses.
 
-- **NVIDIA CUDA, cuDNN and TensorRT** runtime libraries: NVIDIA end-user and redistribution license terms.
+- **NVIDIA CUDA, cuDNN and TensorRT** runtime libraries are subject to NVIDIA terms. On Windows, users may request [CUDA Toolkit](https://developer.nvidia.com/cuda-12-9-1-download-archive) and [cuDNN](https://developer.nvidia.com/cudnn-9-10-2-download-archive) installers directly from NVIDIA through GPU settings. The user reviews the terms in each installer. ResoGlide packages contain no NVIDIA installers or runtime libraries.
 - **AMD ROCm, HIP (`libamdhip64`) and AMDMIGraphX (`libmigraphx`)**: MIT / AMD ROCm component licenses.
 - **Intel OpenVINO Runtime and external OpenVINO Execution Provider plugin (`onnxruntime-ep-openvino` / `Intel.ML.OnnxRuntime.EP.OpenVINO`)**: Apache License 2.0 (OpenVINO) and MIT (ONNX Runtime EP), plus Intel GPU Level Zero / OpenCL runtime licenses.
 

@@ -32,14 +32,14 @@ pub(super) struct Package {
     files: Vec<Member>,
 }
 
-fn checkpoint(cancel: &AtomicBool) -> Reply<()> {
+pub(super) fn checkpoint(cancel: &AtomicBool) -> Reply<()> {
     if cancel.load(Ordering::Relaxed) {
         return Err("cancelled".into());
     }
     Ok(())
 }
 
-fn copy_verified(
+pub(super) fn copy_verified(
     mut input: impl Read,
     mut output: impl Write,
     pin: &FilePin,

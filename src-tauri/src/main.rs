@@ -483,6 +483,7 @@ fn main() {
             frame_pair,
             hardware_status,
             setup::dependencies,
+            gpu::gpu_requirements,
             gpu::gpu_runtime,
             gpu::cancel_gpu_install,
             setup::installation_guide,

@@ -189,6 +189,7 @@ export function Setup({
 				{report?.gpu && (
 					<GpuRuntime
 						status={report.gpu}
+						onboarding
 						tr={tr}
 						busy={busy || gpuBusy}
 						setBusy={setGpuBusy}

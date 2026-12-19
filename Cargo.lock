@@ -2690,7 +2690,7 @@ dependencies = [
 
 [[package]]
 name = "resoglide"
-version = "1.2.2"
+version = "1.2.3"
 dependencies = [
  "base64 0.23.1",
  "ed25519-compact",
@@ -2707,11 +2707,12 @@ dependencies = [
  "tauri-plugin-updater",
  "tempfile",
  "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "resoglide-core"
-version = "1.2.2"
+version = "1.2.3"
 dependencies = [
  "ctrlc",
  "fs2",

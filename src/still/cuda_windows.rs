@@ -103,30 +103,81 @@ fn load_group<T>(
     Err(error)
 }
 
+pub struct CudaCheck {
+    pub toolkit: Option<String>,
+    pub cudnn: Option<String>,
+}
+
+fn load_toolkit<T>(
+    dirs: &[PathBuf],
+    names: &[&str],
+    mut load: impl FnMut(&Path) -> Option<T>,
+) -> Result<Vec<T>, String> {
+    let mut libs = Vec::new();
+    for name in names {
+        libs.extend(load_group(dirs, std::slice::from_ref(name), &mut load)?);
+    }
+    Ok(libs)
+}
+
+fn inspect_groups<T>(
+    dirs: &[PathBuf],
+    toolkit: &[&str],
+    cudnn: &[&str],
+    mut load: impl FnMut(&Path) -> Option<T>,
+) -> CudaCheck {
+    let libs = load_toolkit(dirs, toolkit, &mut load);
+    // A cuDNN load failure without CUDA would falsely suggest it needs repair.
+    let error = if libs.is_ok() {
+        load_group(dirs, cudnn, load).err()
+    } else {
+        load_group(dirs, cudnn, |_| Some(())).err()
+    };
+    CudaCheck {
+        toolkit: libs.err(),
+        cudnn: error,
+    }
+}
+
 #[cfg(windows)]
-pub(super) fn dependencies() -> Result<Vec<libloading::os::windows::Library>, String> {
+fn load(path: &Path) -> Option<libloading::os::windows::Library> {
     use libloading::os::windows::{
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, Library,
     };
-    use ort::ep::cuda::{CUDA_DYLIBS, CUDNN_DYLIBS};
+    // SAFETY: Fixed host DLL names, absolute paths and no working-directory search.
+    unsafe {
+        Library::load_with_flags(
+            path,
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+        .ok()
+    }
+}
+
+#[cfg(windows)]
+fn host_dirs() -> Result<Vec<PathBuf>, String> {
     if !crate::hardware::probe(None).has_eligible_nvidia() {
         return Err("cuda:driver".into());
     }
-    let dirs = directories(|key| std::env::var_os(key));
-    let load = |path: &Path| {
-        // SAFETY: Fixed host DLL names, absolute paths and no working-directory search.
-        unsafe {
-            Library::load_with_flags(
-                path,
-                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
-            )
-            .ok()
-        }
-    };
-    let mut libs = Vec::new();
-    for name in CUDA_DYLIBS {
-        libs.extend(load_group(&dirs, std::slice::from_ref(name), load)?);
-    }
+    Ok(directories(|key| std::env::var_os(key)))
+}
+
+#[cfg(windows)]
+pub fn inspect_cuda_dependencies() -> Result<CudaCheck, String> {
+    use ort::ep::cuda::{CUDA_DYLIBS, CUDNN_DYLIBS};
+    Ok(inspect_groups(
+        &host_dirs()?,
+        CUDA_DYLIBS,
+        CUDNN_DYLIBS,
+        load,
+    ))
+}
+
+#[cfg(windows)]
+pub(super) fn dependencies() -> Result<Vec<libloading::os::windows::Library>, String> {
+    use ort::ep::cuda::{CUDA_DYLIBS, CUDNN_DYLIBS};
+    let dirs = host_dirs()?;
+    let mut libs = load_toolkit(&dirs, CUDA_DYLIBS, load)?;
     libs.extend(load_group(&dirs, CUDNN_DYLIBS, load)?);
     Ok(libs)
 }
@@ -209,6 +260,33 @@ mod tests {
         assert_eq!(check().unwrap_err(), "cuda:missing:cudnn_graph64_9.dll");
         let dispatcher = dll(&dirs[1], names[0]);
         assert_eq!(check().unwrap(), [dispatcher, graph]);
+    }
+
+    #[test]
+    fn missing_toolkit_still_reports_incomplete_or_unverified_cudnn() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = [root.path().to_owned()];
+        let scan = || {
+            inspect_groups(
+                &dirs,
+                &["cudart64_12.dll"],
+                &["cudnn64_9.dll", "cudnn_graph64_9.dll"],
+                |_| -> Option<()> { panic!("do not load cuDNN until CUDA is ready") },
+            )
+        };
+        let report = scan();
+        assert_eq!(
+            report.toolkit.as_deref(),
+            Some("cuda:missing:cudart64_12.dll")
+        );
+        assert_eq!(report.cudnn.as_deref(), Some("cuda:missing:cudnn64_9.dll"));
+        dll(root.path(), "cudnn64_9.dll");
+        assert_eq!(
+            scan().cudnn.as_deref(),
+            Some("cuda:missing:cudnn_graph64_9.dll")
+        );
+        dll(root.path(), "cudnn_graph64_9.dll");
+        assert!(scan().cudnn.is_none());
     }
 
     #[test]

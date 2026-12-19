@@ -1,5 +1,7 @@
 #[cfg(any(windows, test))]
 mod cuda_windows;
+#[cfg(windows)]
+pub use cuda_windows::{CudaCheck, inspect_cuda_dependencies};
 
 use crate::provider::{self, Plan, Preference};
 use crate::{Denoise, Result, checkpoint, inference, media::bounded, models, tiles};
@@ -254,12 +256,6 @@ pub fn init_runtime_with_cache(path: &Path, trt_cache: Option<&Path>) -> Result<
         }
     }
     load_runtime(path, None)
-}
-
-/// Check host DLLs without changing the live ORT session or retaining handles.
-#[cfg(windows)]
-pub fn check_cuda_dependencies() -> std::result::Result<(), String> {
-    cuda_windows::dependencies().map(drop)
 }
 
 #[cfg(not(windows))]

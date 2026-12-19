@@ -2,6 +2,10 @@
 
 Official targets are **macOS Apple Silicon (arm64)**, **Windows x64**, and **Linux x64**.
 
+## v1.2.3
+
+- Windows GPU settings check CUDA prerequisites together. One action downloads missing components, opens verified NVIDIA installers for user approval and checks the result before switching on restart.
+
 ## v1.2.2
 
 - Windows detects CUDA 12 and cuDNN 9 in standard NVIDIA installation folders and checks dependencies before downloading the optional runtime. GPU settings identify missing or unloadable DLLs and explain how to continue with DirectML.

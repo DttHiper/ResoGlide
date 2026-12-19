@@ -89,6 +89,51 @@ export type GpuStatus = {
 	cached: boolean;
 };
 
+export type GpuDownloads = { toolkit: number; cudnn: number; runtime: number };
+export type GpuProgress = {
+	part: keyof GpuDownloads;
+	phase: "download" | "check" | "install";
+	received: number;
+	total: number;
+};
+
+export const gpuComponents = {
+	toolkit: "CUDA Toolkit 12",
+	cudnn: "cuDNN 9",
+	runtime: "ONNX Runtime 1.23.2",
+};
+
+export function setupBytes(plan: GpuDownloads) {
+	return plan.toolkit + plan.cudnn + plan.runtime;
+}
+
+export function componentState(
+	part: keyof GpuDownloads,
+	plan: GpuDownloads,
+	step?: GpuProgress,
+) {
+	if (part === step?.part) return step.phase;
+	if (
+		step?.part === "runtime" ||
+		(part === "toolkit" && step?.part === "cudnn")
+	)
+		return "ready";
+	if (plan[part]) return "missing";
+	if (part === "cudnn" && plan.toolkit) return "pending";
+	return "ready";
+}
+
+export function installerHint(part: keyof GpuDownloads, tr: boolean) {
+	if (part === "cudnn") {
+		return tr
+			? "NVIDIA penceresinde CUDA 12.9’u seç ve cuDNN kurulumunu tamamla."
+			: "Choose CUDA 12.9 in the NVIDIA window and finish installing cuDNN.";
+	}
+	return tr
+		? "NVIDIA penceresinde CUDA Toolkit’i kur. Mevcut sürücünü korumak için özel kurulumda sürücü seçimini kaldır."
+		: "Install CUDA Toolkit in the NVIDIA window. To keep your driver, select Custom and deselect the driver.";
+}
+
 export function gpuName(kind: GpuKind, windows: boolean) {
 	return {
 		default: windows ? "DirectML" : "CPU",
@@ -144,6 +189,30 @@ export function gpuError(code: string, tr: boolean) {
 		"cuda:driver": [
 			"No CUDA 12 compatible device is available. Check your NVIDIA driver and reopen ResoGlide.",
 			"CUDA 12 uyumlu bir aygıta erişilemedi. NVIDIA sürücüsünü kontrol et ve ResoGlide’ı yeniden aç.",
+		],
+		"cuda:launch": [
+			"Windows could not open the NVIDIA installer. Check your permissions and retry.",
+			"Windows, NVIDIA yükleyicisini açamadı. İzinlerini kontrol edip tekrar dene.",
+		],
+		"cuda:installer": [
+			"NVIDIA setup did not finish. Check the installer message and retry.",
+			"NVIDIA kurulumu tamamlanmadı. Yükleyicideki mesajı kontrol edip tekrar dene.",
+		],
+		"cuda:reboot": [
+			"Restart Windows, then reopen GPU settings to finish setup.",
+			"Windows’u yeniden başlat. Kurulumu tamamlamak için GPU ayarlarını tekrar aç.",
+		],
+		"cuda:rescan": [
+			"Requirements changed. Review the updated list and retry.",
+			"Gereksinimler değişti. Güncel listeyi kontrol edip tekrar dene.",
+		],
+		"cuda:toolkit": [
+			"CUDA 12 is still unavailable. Finish NVIDIA setup and restart ResoGlide.",
+			"CUDA 12 kullanılamıyor. NVIDIA kurulumunu tamamlayıp ResoGlide’ı yeniden başlat.",
+		],
+		"cuda:cudnn": [
+			"Verification failed. Choose CUDA 12 in cuDNN setup and restart ResoGlide.",
+			"Doğrulama başarısız. cuDNN kurulumunda CUDA 12’yi seçip ResoGlide’ı yeniden başlat.",
 		],
 		"cuda:runtime": [
 			"ONNX Runtime for CUDA could not start. Restore the default runtime or check system dependencies.",

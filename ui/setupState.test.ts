@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+	setupBytes,
+	componentState,
+	installerHint,
 	availability,
 	complete,
 	firstLaunch,
@@ -98,5 +101,48 @@ test("Windows CUDA errors identify the dependency and suggest a fix in both lang
 			gpuError("cuda:load:C:\\private\\file.dll", tr),
 			/private/,
 		);
+	}
+});
+
+test("Windows setup counts only approved downloads and never marks untested cuDNN ready", () => {
+	const plan = { toolkit: 16498848, cudnn: 737292504, runtime: 326087140 };
+	assert.equal(setupBytes(plan), 1079878492);
+	assert.equal(setupBytes({ ...plan, runtime: 0 }), 753791352);
+	assert.equal(componentState("cudnn", { ...plan, cudnn: 0 }), "pending");
+	assert.equal(componentState("runtime", { ...plan, runtime: 0 }), "ready");
+	assert.equal(componentState("toolkit", plan), "missing");
+	const progress = {
+		part: "cudnn",
+		phase: "install",
+		received: 0,
+		total: 0,
+	} as const;
+	assert.equal(componentState("toolkit", plan, progress), "ready");
+	assert.equal(componentState("cudnn", plan, progress), "install");
+	assert.equal(componentState("runtime", plan, progress), "missing");
+	assert.equal(
+		componentState("cudnn", plan, { ...progress, part: "runtime" }),
+		"ready",
+	);
+});
+
+test("setup instructions distinguish Windows consent, CUDA selection and reboot", () => {
+	for (const tr of [true, false]) {
+		assert.match(installerHint("cudnn", tr), /CUDA 12\.9/);
+		assert.match(installerHint("toolkit", tr), /NVIDIA/);
+		assert.match(
+			gpuError("cuda:reboot", tr),
+			tr ? /Windows’u yeniden başlat/ : /Restart Windows/,
+		);
+		for (const issue of [
+			"launch",
+			"installer",
+			"reboot",
+			"rescan",
+			"toolkit",
+			"cudnn",
+		]) {
+			assert.notEqual(gpuError(`cuda:${issue}`, tr), gpuError("unknown", tr));
+		}
 	}
 });
