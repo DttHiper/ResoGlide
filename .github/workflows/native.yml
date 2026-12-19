@@ -1,6 +1,8 @@
 name: ResoGlide native media checks
 on:
   push:
+    branches:
+      - '**'
     paths:
       - '.github/workflows/native.yml'
       - 'assets/brand/**'
