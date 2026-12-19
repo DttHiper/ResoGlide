@@ -1,3 +1,4 @@
+use super::{CudaCheck, CudaTarget};
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
@@ -30,42 +31,64 @@ fn versions(root: &Path, prefix: &str) -> Vec<PathBuf> {
     found.into_iter().map(|(_, path)| path).collect()
 }
 
-fn cudnn_dirs(dirs: &mut Vec<PathBuf>, root: &Path) {
+fn cudnn_dirs(dirs: &mut Vec<PathBuf>, root: &Path, major: CudaTarget) {
     let bin = root.join("bin");
     dirs.push(bin.clone());
     dirs.push(bin.join("x64"));
-    for cuda in versions(&bin, "12.") {
+    for cuda in versions(&bin, &format!("{}.", major.number())) {
         dirs.push(cuda.join("x64"));
         dirs.push(cuda);
     }
 }
 
-fn directories(get: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
+fn directories(major: CudaTarget, get: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
     let root = |key: &str| get(key).map(PathBuf::from).filter(|p| p.is_absolute());
     let mut dirs: Vec<_> = std::env::split_paths(&get("PATH").unwrap_or_default())
         .filter(|d| d.is_absolute())
         .collect();
+    let number = major.number();
+    let mut toolkits = Vec::new();
     if let Some(cuda) = root("CUDA_PATH") {
-        dirs.push(cuda.join("bin"));
+        toolkits.push(cuda);
     }
-    // A newer toolkit can own CUDA_PATH while a 12.x toolkit is still installed.
+    // A newer toolkit can own CUDA_PATH while the requested one is installed.
     for minor in (0..=9).rev() {
-        if let Some(cuda) = root(&format!("CUDA_PATH_V12_{minor}")) {
-            dirs.push(cuda.join("bin"));
+        if let Some(cuda) = root(&format!("CUDA_PATH_V{number}_{minor}")) {
+            toolkits.push(cuda);
         }
     }
     if let Some(cudnn) = root("CUDNN_PATH") {
-        cudnn_dirs(&mut dirs, &cudnn);
+        cudnn_dirs(&mut dirs, &cudnn, major);
     }
     if let Some(programs) = root("ProgramFiles") {
         let toolkit = programs.join("NVIDIA GPU Computing Toolkit").join("CUDA");
-        for cuda in versions(&toolkit, "v12.") {
-            dirs.push(cuda.join("bin"));
-        }
+        toolkits.extend(versions(&toolkit, &format!("v{number}.")));
         for cudnn in versions(&programs.join("NVIDIA").join("CUDNN"), "v9.") {
-            cudnn_dirs(&mut dirs, &cudnn);
+            cudnn_dirs(&mut dirs, &cudnn, major);
         }
     }
+    for cuda in toolkits {
+        dirs.push(cuda.join("bin/x64"));
+        dirs.push(cuda.join("bin"));
+    }
+    // A cuDNN bin/<toolkit>/x64 folder can precede the matching build on PATH.
+    dirs.retain(|dir| {
+        let version = if dir.ends_with("x64") {
+            dir.parent().unwrap_or(dir)
+        } else {
+            dir
+        };
+        let name = version
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        !version.parent().is_some_and(|p| p.ends_with("bin"))
+            || !name.starts_with(if major != CudaTarget::V13 {
+                "13."
+            } else {
+                "12."
+            })
+    });
     dirs
 }
 
@@ -103,21 +126,40 @@ fn load_group<T>(
     Err(error)
 }
 
-pub struct CudaCheck {
-    pub toolkit: Option<String>,
-    pub cudnn: Option<String>,
-}
-
 fn load_toolkit<T>(
     dirs: &[PathBuf],
     names: &[&str],
     mut load: impl FnMut(&Path) -> Option<T>,
-) -> Result<Vec<T>, String> {
-    let mut libs = Vec::new();
-    for name in names {
-        libs.extend(load_group(dirs, std::slice::from_ref(name), &mut load)?);
+    validate: impl Fn(&T) -> Result<u32, String>,
+) -> Result<(u32, Vec<T>), String> {
+    let (runtime, companions) = names.split_first().expect("CUDA runtime name");
+    let mut issue = format!("cuda:missing:{runtime}");
+    for dir in dirs {
+        let path = dir.join(runtime);
+        if !path.is_file() {
+            continue;
+        }
+        let Some(lib) = load(&path) else {
+            issue = format!("cuda:load:{runtime}");
+            continue;
+        };
+        let version = match validate(&lib) {
+            Ok(version) => version,
+            Err(error) => {
+                issue = error;
+                continue;
+            }
+        };
+        let mut libs = vec![lib];
+        // Prefer the selected toolkit, then accept separately installed components.
+        let mut search = dirs.to_vec();
+        search.insert(0, dir.clone());
+        for name in companions {
+            libs.extend(load_group(&search, std::slice::from_ref(name), &mut load)?);
+        }
+        return Ok((version, libs));
     }
-    Ok(libs)
+    Err(issue)
 }
 
 fn inspect_groups<T>(
@@ -125,22 +167,37 @@ fn inspect_groups<T>(
     toolkit: &[&str],
     cudnn: &[&str],
     mut load: impl FnMut(&Path) -> Option<T>,
-) -> CudaCheck {
-    let libs = load_toolkit(dirs, toolkit, &mut load);
-    // A cuDNN load failure without CUDA would falsely suggest it needs repair.
-    let error = if libs.is_ok() {
-        load_group(dirs, cudnn, load).err()
-    } else {
-        load_group(dirs, cudnn, |_| Some(())).err()
+    validate_runtime: impl Fn(&T) -> Result<u32, String>,
+    compatible: impl Fn(&T) -> bool,
+) -> (CudaCheck, Vec<T>) {
+    let mut report = CudaCheck::default();
+    let (version, mut libs) = match load_toolkit(dirs, toolkit, &mut load, validate_runtime) {
+        Ok(libs) => libs,
+        Err(issue) => {
+            report.toolkit = Some(issue);
+            // Missing CUDA makes a cuDNN load attempt unreliable. Check presence only.
+            report.cudnn = load_group(dirs, cudnn, |_| Some(())).err();
+            return (report, Vec::new());
+        }
     };
-    CudaCheck {
-        toolkit: libs.err(),
-        cudnn: error,
+    report.version = Some(version);
+    let mut issue = format!("cuda:missing:{}", cudnn[0]);
+    for dir in dirs.iter().filter(|p| p.join(cudnn[0]).is_file()) {
+        match load_group(std::slice::from_ref(dir), cudnn, &mut load) {
+            Ok(group) if compatible(&group[0]) => {
+                libs.extend(group);
+                return (report, libs);
+            }
+            Ok(_) => (), // Another cuDNN 9 build compiled for a different CUDA major.
+            Err(e) => issue = e,
+        }
     }
+    report.cudnn = Some(issue);
+    (report, libs)
 }
 
 #[cfg(windows)]
-fn load(path: &Path) -> Option<libloading::os::windows::Library> {
+fn load(path: &Path) -> Option<libloading::Library> {
     use libloading::os::windows::{
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, Library,
     };
@@ -151,35 +208,30 @@ fn load(path: &Path) -> Option<libloading::os::windows::Library> {
             LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
         )
         .ok()
+        .map(Into::into)
     }
 }
 
 #[cfg(windows)]
-fn host_dirs() -> Result<Vec<PathBuf>, String> {
-    if !crate::hardware::probe(None).has_eligible_nvidia() {
-        return Err("cuda:driver".into());
-    }
-    Ok(directories(|key| std::env::var_os(key)))
-}
-
-#[cfg(windows)]
-pub fn inspect_cuda_dependencies() -> Result<CudaCheck, String> {
+pub(super) fn dependencies(major: CudaTarget) -> (CudaCheck, Vec<libloading::Library>) {
     use ort::ep::cuda::{CUDA_DYLIBS, CUDNN_DYLIBS};
-    Ok(inspect_groups(
-        &host_dirs()?,
-        CUDA_DYLIBS,
+    let toolkit = match major {
+        CudaTarget::Legacy12 | CudaTarget::V12 => CUDA_DYLIBS,
+        CudaTarget::V13 => &[
+            "cudart64_13.dll",
+            "cublasLt64_13.dll",
+            "cublas64_13.dll",
+            "cufft64_12.dll",
+        ],
+    };
+    inspect_groups(
+        &directories(major, |key| std::env::var_os(key)),
+        toolkit,
         CUDNN_DYLIBS,
         load,
-    ))
-}
-
-#[cfg(windows)]
-pub(super) fn dependencies() -> Result<Vec<libloading::os::windows::Library>, String> {
-    use ort::ep::cuda::{CUDA_DYLIBS, CUDNN_DYLIBS};
-    let dirs = host_dirs()?;
-    let mut libs = load_toolkit(&dirs, CUDA_DYLIBS, load)?;
-    libs.extend(load_group(&dirs, CUDNN_DYLIBS, load)?);
-    Ok(libs)
+        |lib| major.check_runtime(lib),
+        |lib| major.matches_cudnn(lib),
+    )
 }
 
 #[cfg(test)]
@@ -204,7 +256,7 @@ mod tests {
         dll(&nvidia.join("v9.11/bin/13.0/x64"), "cudnn64_9.dll");
         dll(&nvidia.join("v10.0/bin"), "cudnn64_9.dll");
         let cudnn = dll(&nvidia.join("v9.10/bin/12.9/x64"), "cudnn64_9.dll");
-        let dirs = directories(|key| match key {
+        let dirs = directories(CudaTarget::V12, |key| match key {
             "CUDA_PATH" => Some(root.join("Toolkit").into()),
             "ProgramFiles" => Some(root.into()),
             _ => None,
@@ -225,7 +277,7 @@ mod tests {
         let root = temp.path();
         let first = dll(&root.join("old"), "cudnn64_9.dll");
         let good = dll(&root.join("custom/bin"), "cudnn64_9.dll");
-        let dirs = directories(|key| match key {
+        let dirs = directories(CudaTarget::V12, |key| match key {
             "PATH" => Some(std::env::join_paths([Path::new("."), &root.join("old")]).unwrap()),
             "CUDA_PATH" => Some("relative".into()),
             "CUDNN_PATH" => Some(root.join("custom").into()),
@@ -272,7 +324,10 @@ mod tests {
                 &["cudart64_12.dll"],
                 &["cudnn64_9.dll", "cudnn_graph64_9.dll"],
                 |_| -> Option<()> { panic!("do not load cuDNN until CUDA is ready") },
+                |_| Ok(12090),
+                |_| true,
             )
+            .0
         };
         let report = scan();
         assert_eq!(
@@ -293,7 +348,7 @@ mod tests {
     fn finds_custom_cuda_12_alongside_a_newer_default_toolkit() {
         let root = tempfile::tempdir().unwrap();
         let cuda = dll(&root.path().join("custom/bin"), "cudart64_12.dll");
-        let dirs = directories(|key| match key {
+        let dirs = directories(CudaTarget::V12, |key| match key {
             "CUDA_PATH" => Some(root.path().join("v13.0").into()),
             "CUDA_PATH_V12_8" => Some(root.path().join("custom").into()),
             _ => None,
@@ -302,5 +357,100 @@ mod tests {
             load_group(&dirs, &["cudart64_12.dll"], |p| Some(p.to_owned())).unwrap(),
             [cuda]
         );
+    }
+
+    #[test]
+    fn cuda13_x64_and_matching_cudnn_are_found_with_cuda12_first_on_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let cudnn = root.join("NVIDIA/CUDNN/v9.29/bin");
+        let wrong = cudnn.join("12.9/x64");
+        dll(&wrong, "cudnn64_9.dll");
+        let good = dll(&cudnn.join("13.5/x64"), "cudnn64_9.dll");
+        let toolkit = dll(&root.join("custom/bin/x64"), "cudart64_13.dll");
+        let dirs = directories(CudaTarget::V13, |key| match key {
+            "CUDA_PATH_V13_5" => Some(root.join("custom").into()),
+            "PATH" => Some(wrong.clone().into()),
+            "ProgramFiles" => Some(root.into()),
+            _ => None,
+        });
+        assert!(!dirs.contains(&wrong));
+        assert_eq!(
+            load_group(&dirs, &["cudnn64_9.dll"], |p| Some(p.to_owned())).unwrap(),
+            [good]
+        );
+        assert_eq!(
+            load_group(&dirs, &["cudart64_13.dll"], |p| Some(p.to_owned())).unwrap(),
+            [toolkit]
+        );
+    }
+    #[test]
+    fn detects_cuda13_in_standard_toolkit_without_environment() {
+        let root = tempfile::tempdir().unwrap();
+        let file = dll(
+            &root
+                .path()
+                .join("NVIDIA GPU Computing Toolkit/CUDA/v13.1/bin/x64"),
+            "cublas64_13.dll",
+        );
+        let dirs = directories(CudaTarget::V13, |key| {
+            (key == "ProgramFiles").then(|| root.path().into())
+        });
+        assert!(dirs.contains(&file.parent().unwrap().to_owned()));
+    }
+
+    #[test]
+    fn unversioned_cudnn_must_match_the_loaded_toolkit() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = [root.path().join("wrong"), root.path().join("matching")];
+        dll(&dirs[0], "cudart64_13.dll");
+        dll(&dirs[0], "cudnn64_9.dll");
+        let scan = || {
+            inspect_groups(
+                &dirs,
+                &["cudart64_13.dll"],
+                &["cudnn64_9.dll"],
+                |path| Some(path.to_owned()),
+                |_| Ok(13050),
+                |file| file.starts_with(&dirs[1]),
+            )
+        };
+        assert_eq!(
+            scan().0.cudnn.as_deref(),
+            Some("cuda:missing:cudnn64_9.dll")
+        );
+        let good = dll(&dirs[1], "cudnn64_9.dll");
+        let (check, libs) = scan();
+        assert_eq!(check.version, Some(13050));
+        assert!(check.cudnn.is_none());
+        assert_eq!(libs.last(), Some(&good));
+    }
+
+    #[test]
+    fn older_runtime_on_path_does_not_hide_a_complete_compatible_toolkit() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = [root.path().join("v12.1"), root.path().join("v12.9")];
+        for dir in &dirs {
+            dll(dir, "cudart64_12.dll");
+            dll(dir, "cublas64_12.dll");
+        }
+        dll(&dirs[1], "cudnn64_9.dll");
+        let (check, libs) = inspect_groups(
+            &dirs,
+            &["cudart64_12.dll", "cublas64_12.dll"],
+            &["cudnn64_9.dll"],
+            |p| Some(p.to_owned()),
+            |file| {
+                if file.starts_with(&dirs[0]) {
+                    Err("cuda:version12".to_string())
+                } else {
+                    Ok(12090)
+                }
+            },
+            |_| true,
+        );
+        assert_eq!(check.version, Some(12090));
+        assert_eq!(libs.len(), 3);
+        assert!(libs.iter().all(|p| p.starts_with(&dirs[1])));
     }
 }

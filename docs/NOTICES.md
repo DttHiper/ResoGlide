@@ -77,13 +77,13 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## ONNX Runtime 1.23
+## ONNX Runtime 1.23 and 1.32
 
 The Windows x64 installer includes the native x64 libraries from [Microsoft.ML.OnnxRuntime.DirectML 1.23.0](https://www.nuget.org/packages/Microsoft.ML.OnnxRuntime.DirectML/1.23.0) (MIT) and the unmodified `DirectML.dll` from [Microsoft.AI.DirectML 1.15.4](https://www.nuget.org/packages/Microsoft.AI.DirectML/1.15.4). Its [Microsoft DirectML license](https://www.nuget.org/packages/Microsoft.AI.DirectML/1.15.4/License), code license and third-party notices are included under `inference/DirectML/`. Distribution is limited to the Windows application. See section 2 of the Microsoft terms for data collection information. The application disables ONNX Runtime telemetry.
 
-Linux and macOS use Microsoft ONNX Runtime 1.23.2. Optional [Windows and Linux NVIDIA builds](https://github.com/microsoft/onnxruntime/releases/tag/v1.23.2) are downloaded directly from Microsoft on request and installed with their original `LICENSE` and `ThirdPartyNotices.txt`. The following system components remain subject to their respective licenses.
+Linux and macOS use Microsoft ONNX Runtime 1.23.2. Optional [ONNX Runtime 1.32.0 builds for CUDA 12 and 13](https://github.com/microsoft/onnxruntime/releases/tag/v1.32.0) on Windows and Linux are downloaded directly from Microsoft on request and installed with their original `LICENSE` and `ThirdPartyNotices.txt`. The following system components remain subject to their respective licenses.
 
-- **NVIDIA CUDA, cuDNN and TensorRT** runtime libraries are subject to NVIDIA terms. On Windows, users may request [CUDA Toolkit](https://developer.nvidia.com/cuda-12-9-1-download-archive) and [cuDNN](https://developer.nvidia.com/cudnn-9-10-2-download-archive) installers directly from NVIDIA through GPU settings. The user reviews the terms in each installer. ResoGlide packages contain no NVIDIA installers or runtime libraries.
+- **NVIDIA CUDA, cuDNN and TensorRT** runtime libraries are subject to NVIDIA terms. On Windows, users may request [CUDA Toolkit](https://developer.nvidia.com/cuda-12-9-1-download-archive), [cuDNN 9.10.2](https://developer.nvidia.com/cudnn-9-10-2-download-archive) or [cuDNN 9.29.0](https://developer.nvidia.com/cudnn-9-29-0-download-archive) installers directly from NVIDIA through GPU settings. The user reviews the terms in each installer. ResoGlide packages contain no NVIDIA installers or runtime libraries.
 - **AMD ROCm, HIP (`libamdhip64`) and AMDMIGraphX (`libmigraphx`)**: MIT / AMD ROCm component licenses.
 - **Intel OpenVINO Runtime and external OpenVINO Execution Provider plugin (`onnxruntime-ep-openvino` / `Intel.ML.OnnxRuntime.EP.OpenVINO`)**: Apache License 2.0 (OpenVINO) and MIT (ONNX Runtime EP), plus Intel GPU Level Zero / OpenCL runtime licenses.
 

@@ -30,7 +30,7 @@ export function GpuChoice({
 			<span>
 				{tr ? "Yüklü" : "Loaded"} ·{" "}
 				{status.active
-					? gpuName(status.active, status.windows)
+					? gpuName(status.active, status.windows, status.active_cuda)
 					: tr
 						? "Kullanılamıyor"
 						: "Unavailable"}
@@ -50,7 +50,7 @@ export function GpuChoice({
 			{status.restart && (
 				<small>
 					{tr ? "Yeniden başlatınca" : "After restart"} ·{" "}
-					{gpuName(status.selected, status.windows)}
+					{gpuName(status.selected, status.windows, status.selected_cuda)}
 				</small>
 			)}
 		</div>
@@ -60,14 +60,17 @@ export function GpuChoice({
 const mb = (n: number) => Math.round(n / 1_000_000);
 
 function CudaSteps({
+	id,
 	tr,
 	plan,
 	step,
 }: {
+	id: string;
 	tr: boolean;
 	plan: GpuDownloads;
 	step?: GpuProgress;
 }) {
+	const components = gpuComponents(plan.variant, plan.cuda_version);
 	const labels = {
 		ready: tr ? "Hazır" : "Ready",
 		pending: tr ? "CUDA sonrası doğrulanacak" : "Verify after CUDA",
@@ -77,7 +80,11 @@ function CudaSteps({
 		install: tr ? "Onay bekleniyor" : "Waiting for setup",
 	};
 	return (
-		<ol className="gpu-steps" aria-label={tr ? "CUDA kurulumu" : "CUDA setup"}>
+		<ol
+			id={id}
+			className="gpu-steps"
+			aria-label={tr ? "CUDA kurulumu" : "CUDA setup"}
+		>
 			<li>
 				<span>{tr ? "NVIDIA sürücüsü" : "NVIDIA driver"}</span>
 				<span>{labels.ready}</span>
@@ -89,7 +96,7 @@ function CudaSteps({
 						key={part}
 						aria-current={step?.part === part ? "step" : undefined}
 					>
-						<span>{gpuComponents[part]}</span>
+						<span>{components[part]}</span>
 						<span>
 							{labels[state]}
 							{state === "missing" && ` · ${mb(plan[part])} MB`}
@@ -124,8 +131,7 @@ export function GpuRuntime({
 	const [error, setError] = useState("");
 	const [plan, setPlan] = useState<GpuDownloads>();
 	const [scanError, setScanError] = useState("");
-	const offer = status.selected !== "cuda" || !!status.issue;
-	const scan = win && offer;
+	const scan = status.selected !== "cuda" || Boolean(status.issue);
 	useEffect(() => {
 		if (!scan || plan || scanError) return;
 		let live = true;
@@ -142,21 +148,20 @@ export function GpuRuntime({
 	}, [scan, plan, scanError]);
 	const downloading = action === "cuda";
 	const checking = scan && !plan && !scanError;
-	const directOnly = onboarding && scanError === "cuda:driver" && !status.issue;
-	const previousDll =
-		status.issue?.startsWith("cuda:missing:") ||
-		status.issue?.startsWith("cuda:load:");
+	const defaultOnly =
+		onboarding && scanError === "cuda:driver" && !status.issue;
+	const resolved =
+		plan &&
+		status.issue?.startsWith("cuda:") &&
+		status.issue !== "cuda:runtime";
 	const issue =
-		action || checking || directOnly
+		action || checking || defaultOnly
 			? null
-			: scanError || error || (win && previousDll ? null : status.issue);
+			: scanError || error || (resolved ? null : status.issue);
 	const issueId = useId();
-	const cudaIssue = issue?.startsWith("cuda:") || issue === "cuda";
-	const download = win
-		? !!plan?.runtime
-		: !status.cached || issue === "invalid" || status.issue === "changed";
+	const planId = useId();
 	const needsNvidia = plan && (plan.toolkit > 0 || plan.cudnn > 0);
-	const bytes = win && plan ? setupBytes(plan) : status.bytes;
+	const bytes = plan ? setupBytes(plan) : 0;
 	const label =
 		needsNvidia && win
 			? t("Install missing components", "Eksikleri kur")
@@ -183,13 +188,12 @@ export function GpuRuntime({
 			update(
 				await invoke<GpuStatus>("gpu_runtime", {
 					action: kind,
-					download: kind === "cuda" && download,
-					approved: win && kind === "cuda" ? plan : null,
+					approved: kind === "cuda" ? plan : null,
 				}),
 			);
-			if (win) recheck();
+			recheck();
 		} catch (e) {
-			if (win && kind === "cuda") recheck();
+			if (kind === "cuda") recheck();
 			setError(String(e));
 		} finally {
 			stop?.();
@@ -207,73 +211,76 @@ export function GpuRuntime({
 				<h3 id="gpu-title">{t("Loaded runtime", "Yüklü çalışma zamanı")}</h3>
 				<strong>
 					{status.active
-						? gpuName(status.active, win)
+						? gpuName(status.active, win, status.active_cuda)
 						: t("Unavailable", "Kullanılamıyor")}
 				</strong>
 			</div>
-			{!win ? (
-				<p>
-					{t(
-						"The default runtime uses the CPU. Install CUDA 12 and cuDNN 9 separately. ResoGlide downloads ONNX Runtime 1.23.2 for CUDA and verifies its SHA-256 checksum.",
-						"Varsayılan çalışma zamanı CPU’yu kullanır. CUDA 12 ve cuDNN 9’u ayrıca kur. ResoGlide, CUDA destekli ONNX Runtime 1.23.2’yi indirir ve SHA-256 değerini doğrular.",
+			{status.active_cuda && <p>{gpuComponents(status.active_cuda).runtime}</p>}
+			{scan && (
+				<>
+					{checking && (
+						<p role="status">
+							{t(
+								"Checking CUDA requirements…",
+								"CUDA gereksinimleri kontrol ediliyor…",
+							)}
+						</p>
 					)}
-				</p>
-			) : (
-				scan && (
-					<>
-						{checking && (
-							<p>
-								{t(
-									"Checking CUDA requirements…",
-									"CUDA gereksinimleri kontrol ediliyor…",
-								)}
-							</p>
-						)}
-						{plan && (
-							<>
-								<CudaSteps
-									tr={tr}
-									plan={plan}
-									step={downloading ? progress : undefined}
-								/>
-								{needsNvidia && !downloading && (
-									<p>
-										{t(
-											"Follow the prompts in each NVIDIA window.",
-											"Kurulumları NVIDIA pencerelerinde onayla.",
+					{plan && (
+						<>
+							<CudaSteps
+								id={planId}
+								tr={tr}
+								plan={plan}
+								step={downloading ? progress : undefined}
+							/>
+							{needsNvidia && !downloading && (
+								<p>
+									{t(
+										"Follow the prompts in each NVIDIA window.",
+										"Kurulumları NVIDIA pencerelerinde onayla.",
+									)}
+									{plan.toolkit > 0 &&
+										t(
+											" CUDA downloads extra files. To keep your driver, use Custom and deselect the driver.",
+											" CUDA ek dosyalar indirecek. Sürücünü korumak için özel kurulumda sürücü seçimini kaldır.",
 										)}
-										{plan.toolkit > 0 &&
-											t(
-												" CUDA downloads extra files. To keep your driver, use Custom and deselect the driver.",
-												" CUDA ek dosyalar indirecek. Sürücünü korumak için özel kurulumda sürücü seçimini kaldır.",
-											)}
-									</p>
-								)}
-							</>
-						)}
-						{status.active === "default" && !downloading && (
-							<p>
-								{t(
-									"You can keep using DirectML without installing CUDA.",
-									"CUDA kurmadan DirectML ile devam edebilirsin.",
-								)}
-							</p>
-						)}
-					</>
-				)
+								</p>
+							)}
+						</>
+					)}
+					{status.active === "default" && !downloading && (
+						<p>
+							{t(
+								win
+									? "You can keep using DirectML without installing CUDA."
+									: "You can keep using the CPU without installing CUDA.",
+								win
+									? "CUDA kurmadan DirectML ile devam edebilirsin."
+									: "CUDA kurmadan CPU ile devam edebilirsin.",
+							)}
+						</p>
+					)}
+				</>
 			)}
 			<div className="model-actions">
-				{offer && !checking && !downloading && !directOnly && (
+				{scan && !checking && !downloading && !defaultOnly && (
 					<button
 						type="button"
 						className="action"
-						aria-describedby={cudaIssue ? issueId : undefined}
+						aria-describedby={
+							issue && issue !== "cancelled"
+								? issueId
+								: plan
+									? planId
+									: undefined
+						}
 						disabled={busy}
 						onClick={() => (scanError ? recheck() : apply("cuda"))}
 					>
 						{scanError
 							? t("Recheck", "Tekrar kontrol et")
-							: !download && !(win && needsNvidia)
+							: bytes === 0
 								? t("Verify and use CUDA", "CUDA’yı doğrula ve kullan")
 								: `${label} · ${mb(bytes)} MB`}
 					</button>
@@ -294,8 +301,8 @@ export function GpuRuntime({
 				<div className="gpu-transfer">
 					<progress
 						aria-label={
-							progress
-								? gpuComponents[progress.part]
+							progress && plan
+								? gpuComponents(plan.variant, plan.cuda_version)[progress.part]
 								: t("CUDA setup", "CUDA kurulumu")
 						}
 						max={progress?.total || 1}
@@ -353,11 +360,11 @@ export function GpuRuntime({
 			)}
 			<div role="status">
 				{downloading && progress && external && (
-					<p>{installerHint(progress.part, tr)}</p>
+					<p>{installerHint(progress.part, tr, plan?.variant)}</p>
 				)}
 				{status.restart && (
 					<p>
-						{gpuName(status.selected, win)} ·{" "}
+						{gpuName(status.selected, win, status.selected_cuda)} ·{" "}
 						{t(
 							"Quit and reopen ResoGlide to apply.",
 							"Uygulamak için ResoGlide’ı kapatıp yeniden aç.",

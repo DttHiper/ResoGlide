@@ -2,6 +2,10 @@
 
 Official targets are **macOS Apple Silicon (arm64)**, **Windows x64**, and **Linux x64**.
 
+## v1.2.4
+
+- Windows and Linux x64 detect CUDA 12 and 13, reuse verified installations, and offer the matching ONNX Runtime 1.32.0 package. Windows setup selects the matching cuDNN installer when needed.
+
 ## v1.2.3
 
 - Windows GPU settings check CUDA prerequisites together. One action downloads missing components, opens verified NVIDIA installers for user approval and checks the result before switching on restart.

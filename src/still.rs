@@ -1,7 +1,7 @@
+mod cuda;
 #[cfg(any(windows, test))]
 mod cuda_windows;
-#[cfg(windows)]
-pub use cuda_windows::{CudaCheck, inspect_cuda_dependencies};
+pub use cuda::{CudaCheck, CudaTarget, init_cuda_runtime, inspect_cuda_dependencies};
 
 use crate::provider::{self, Plan, Preference};
 use crate::{Denoise, Result, checkpoint, inference, media::bounded, models, tiles};
@@ -159,7 +159,7 @@ static READY: OnceLock<()> = OnceLock::new();
 pub enum PackagedProvider {
     Default,
     DirectMl(PathBuf),
-    Cuda,
+    Cuda(CudaTarget),
     MiGraphX,
     OpenVino(Option<PathBuf>),
 }
@@ -256,47 +256,6 @@ pub fn init_runtime_with_cache(path: &Path, trt_cache: Option<&Path>) -> Result<
         }
     }
     load_runtime(path, None)
-}
-
-#[cfg(not(windows))]
-fn preload_cuda_dependencies() -> Result<()> {
-    if !crate::hardware::probe(None).has_eligible_nvidia() {
-        return Err("NVIDIA CUDA device unavailable".into());
-    }
-    for name in ort::ep::cuda::CUDA_DYLIBS
-        .iter()
-        .copied()
-        .filter(|name| *name != "libnvrtc.so.12")
-        .chain([ort::ep::cuda::CUDNN_DYLIBS[0]])
-    {
-        ort::util::preload_dylib(name)?;
-    }
-    Ok(())
-}
-
-/// Only call after checking every file in the dedicated GPU directory. Resolve
-/// the CUDA dependencies before committing ORT, while fallback is still possible.
-pub fn init_cuda_runtime(dir: &Path, cache: Option<&Path>) -> std::result::Result<(), String> {
-    if !dir.is_absolute() || !dir.is_dir() {
-        return Err("changed".into());
-    }
-    // Load host dependencies only. ORT must set up its provider bridge before
-    // loading the EP itself, whose static initializers access the bridge.
-    #[cfg(windows)]
-    let libs = cuda_windows::dependencies()?;
-    #[cfg(not(windows))]
-    preload_cuda_dependencies().map_err(|_| "cuda")?;
-    let name = if cfg!(windows) {
-        "onnxruntime.dll"
-    } else {
-        "libonnxruntime.so.1.23.2"
-    };
-    init_verified_runtime(&dir.join(name), cache, PackagedProvider::Cuda)
-        .map_err(|_| "cuda:runtime")?;
-    // The provider may resolve DLLs lazily throughout the lifetime of ORT.
-    #[cfg(windows)]
-    std::mem::forget(libs);
-    Ok(())
 }
 
 pub(crate) static DIRECTML_ERROR: OnceLock<String> = OnceLock::new();

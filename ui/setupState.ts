@@ -79,37 +79,51 @@ export function toolError(code: string, tr: boolean) {
 }
 
 export type GpuKind = "default" | "cuda" | "migraphx" | "openvino";
+export type CudaVariant = "cuda" | "cuda12" | "cuda13";
 export type GpuStatus = {
 	windows: boolean;
 	active: GpuKind | null;
 	selected: GpuKind;
 	restart: boolean;
 	issue: string | null;
-	bytes: number;
-	cached: boolean;
+	active_cuda: CudaVariant | null;
+	selected_cuda: CudaVariant | null;
 };
 
-export type GpuDownloads = { toolkit: number; cudnn: number; runtime: number };
+type ComponentSizes = { toolkit: number; cudnn: number; runtime: number };
+export type GpuDownloads = ComponentSizes & {
+	variant: CudaVariant;
+	cuda_version: number | null;
+};
 export type GpuProgress = {
-	part: keyof GpuDownloads;
+	part: keyof ComponentSizes;
 	phase: "download" | "check" | "install";
 	received: number;
 	total: number;
 };
 
-export const gpuComponents = {
-	toolkit: "CUDA Toolkit 12",
-	cudnn: "cuDNN 9",
-	runtime: "ONNX Runtime 1.23.2",
-};
+function cudaVersion(variant?: CudaVariant, version?: number | null) {
+	const major = variant === "cuda13" ? 13 : 12;
+	return version && Math.floor(version / 1000) === major
+		? `${major}.${Math.floor((version % 1000) / 10)}`
+		: String(major);
+}
 
-export function setupBytes(plan: GpuDownloads) {
+export function gpuComponents(variant: CudaVariant, version?: number | null) {
+	return {
+		toolkit: `CUDA Toolkit ${cudaVersion(variant, version)}`,
+		cudnn: "cuDNN 9",
+		runtime: variant === "cuda" ? "ONNX Runtime 1.23.2" : "ONNX Runtime 1.32.0",
+	};
+}
+
+export function setupBytes(plan: ComponentSizes) {
 	return plan.toolkit + plan.cudnn + plan.runtime;
 }
 
 export function componentState(
-	part: keyof GpuDownloads,
-	plan: GpuDownloads,
+	part: keyof ComponentSizes,
+	plan: ComponentSizes,
 	step?: GpuProgress,
 ) {
 	if (part === step?.part) return step.phase;
@@ -123,35 +137,55 @@ export function componentState(
 	return "ready";
 }
 
-export function installerHint(part: keyof GpuDownloads, tr: boolean) {
+export function installerHint(
+	part: keyof ComponentSizes,
+	tr: boolean,
+	variant?: CudaVariant,
+) {
 	if (part === "cudnn") {
+		const cuda = variant === "cuda13" ? "13.x" : "12.x";
 		return tr
-			? "NVIDIA penceresinde CUDA 12.9’u seç ve cuDNN kurulumunu tamamla."
-			: "Choose CUDA 12.9 in the NVIDIA window and finish installing cuDNN.";
+			? `NVIDIA penceresinde CUDA ${cuda} için sunulan cuDNN paketini seç ve kurulumu tamamla.`
+			: `Choose the cuDNN package for CUDA ${cuda} in the NVIDIA window and finish setup.`;
 	}
 	return tr
 		? "NVIDIA penceresinde CUDA Toolkit’i kur. Mevcut sürücünü korumak için özel kurulumda sürücü seçimini kaldır."
 		: "Install CUDA Toolkit in the NVIDIA window. To keep your driver, select Custom and deselect the driver.";
 }
 
-export function gpuName(kind: GpuKind, windows: boolean) {
+export function gpuName(
+	kind: GpuKind,
+	windows: boolean,
+	variant?: CudaVariant | null,
+) {
 	return {
 		default: windows ? "DirectML" : "CPU",
-		cuda: "NVIDIA CUDA",
+		cuda: variant
+			? variant === "cuda13"
+				? "NVIDIA CUDA 13"
+				: "NVIDIA CUDA 12"
+			: "NVIDIA CUDA",
 		migraphx: "AMD MIGraphX",
 		openvino: "Intel OpenVINO",
 	}[kind];
 }
 
 export function gpuError(code: string, tr: boolean) {
+	const so = /^cuda:missing:(libcu[a-z]+\.so\.\d+)$/i.exec(code);
+	if (so)
+		return tr
+			? `${so[1]} bulunamadı veya yüklenemedi. CUDA 12.8+ ya da 13.x kitaplıklarını ve eşleşen cuDNN 9 paketini sistemine kurup tekrar kontrol et.`
+			: `${so[1]} is missing or failed to load. Install CUDA 12.8+ or 13.x libraries with matching cuDNN 9 on your system and recheck.`;
 	const dll = /^cuda:(missing|load):(cu[a-z0-9_]+\.dll)$/i.exec(code);
 	if (dll) {
 		const [, reason, name] = dll;
 		const component = name.startsWith("cudnn")
-			? tr
-				? "CUDA 12 için cuDNN 9"
-				: "cuDNN 9 for CUDA 12"
-			: "CUDA Toolkit 12";
+			? "cuDNN 9"
+			: name.startsWith("cufft")
+				? "CUDA Toolkit"
+				: name.endsWith("_13.dll")
+					? "CUDA Toolkit 13"
+					: "CUDA Toolkit 12";
 		if (reason === "missing") {
 			return tr
 				? `${name} bulunamadı. ${component} kurulumunu kontrol et. DLL klasörünü PATH’e ekleyip ResoGlide’ı yeniden aç.`
@@ -183,12 +217,32 @@ export function gpuError(code: string, tr: boolean) {
 			"Kayıtlı çalışma zamanı doğrulanamadı. Tekrar seç veya varsayılana dön.",
 		],
 		cuda: [
-			"CUDA could not load. Check your NVIDIA driver, CUDA 12 and cuDNN 9.",
-			"CUDA yüklenemedi. NVIDIA sürücüsünü, CUDA 12 ve cuDNN 9 kurulumunu kontrol et.",
+			"CUDA could not load. Check your NVIDIA driver, CUDA 12 or 13, and matching cuDNN 9.",
+			"CUDA yüklenemedi. NVIDIA sürücüsünü ve CUDA 12 veya 13 ile uyumlu cuDNN 9 kurulumunu kontrol et.",
 		],
 		"cuda:driver": [
-			"No CUDA 12 compatible device is available. Check your NVIDIA driver and reopen ResoGlide.",
-			"CUDA 12 uyumlu bir aygıta erişilemedi. NVIDIA sürücüsünü kontrol et ve ResoGlide’ı yeniden aç.",
+			"No compatible CUDA device is available. Check your NVIDIA driver and reopen ResoGlide.",
+			"CUDA uyumlu bir aygıta erişilemedi. NVIDIA sürücüsünü kontrol et ve ResoGlide’ı yeniden aç.",
+		],
+		"cuda:driver13": [
+			"CUDA 13 requires a compatible NVIDIA GPU and driver. Check the GPU and update the driver.",
+			"CUDA 13 için uyumlu bir NVIDIA GPU ve sürücü gerekiyor. Ekran kartını kontrol et ve sürücüyü güncelle.",
+		],
+		"cuda:version12": [
+			"CUDA 12.8 or a later 12.x runtime is required. Update the toolkit and recheck.",
+			"CUDA 12.8 veya daha yeni bir 12.x sürümü gerekiyor. CUDA Toolkit’i güncelleyip tekrar kontrol et.",
+		],
+		"cuda:version13": [
+			"Could not verify the CUDA 13 runtime. Check the installation and recheck.",
+			"CUDA 13 sürümü doğrulanamadı. Kurulumu gözden geçirip tekrar kontrol et.",
+		],
+		"cuda:cudnn12": [
+			"Install cuDNN 9 for CUDA 12 and recheck.",
+			"CUDA 12 için cuDNN 9 kurup tekrar kontrol et.",
+		],
+		"cuda:cudnn13": [
+			"Install cuDNN 9 for CUDA 13 and recheck.",
+			"CUDA 13 için cuDNN 9 kurup tekrar kontrol et.",
 		],
 		"cuda:launch": [
 			"Windows could not open the NVIDIA installer. Check your permissions and retry.",
@@ -211,8 +265,8 @@ export function gpuError(code: string, tr: boolean) {
 			"CUDA 12 kullanılamıyor. NVIDIA kurulumunu tamamlayıp ResoGlide’ı yeniden başlat.",
 		],
 		"cuda:cudnn": [
-			"Verification failed. Choose CUDA 12 in cuDNN setup and restart ResoGlide.",
-			"Doğrulama başarısız. cuDNN kurulumunda CUDA 12’yi seçip ResoGlide’ı yeniden başlat.",
+			"Verification failed. Choose your installed CUDA version in cuDNN setup and restart ResoGlide.",
+			"Doğrulama başarısız. cuDNN kurulumunda kurulu CUDA sürümünü seçip ResoGlide’ı yeniden başlat.",
 		],
 		"cuda:runtime": [
 			"ONNX Runtime for CUDA could not start. Restore the default runtime or check system dependencies.",

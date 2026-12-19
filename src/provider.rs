@@ -162,7 +162,10 @@ pub(crate) fn capabilities() -> &'static Capabilities {
                 _ => None,
             };
         }
-        let nvidia = x64 && matches!(packaged, None | Some(PackagedProvider::Cuda));
+        if let Some(PackagedProvider::Cuda(major)) = packaged {
+            probe.gpus.retain(|gpu| major.supports(gpu));
+        }
+        let nvidia = x64 && matches!(packaged, None | Some(PackagedProvider::Cuda(_)));
         Capabilities {
             apple_silicon,
             windows_x64,
@@ -467,7 +470,7 @@ impl Capabilities {
                 let mut reasons: Vec<String> = Vec::new();
                 let mut candidates: Vec<Config> = Vec::new();
 
-                // 1. NVIDIA CUDA / TensorRT (preserved priority on eligible CUDA 12 GPUs).
+                // 1. NVIDIA CUDA / TensorRT (eligible NVIDIA GPUs).
                 if !self.probe.gpus.is_empty() {
                     if let Some(v) = self.probe.cuda_driver
                         && v < 12000

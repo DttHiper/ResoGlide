@@ -3,8 +3,8 @@
   "publicDistribution": true,
   "commercialDistribution": false,
   "reviewedInputs": {
-    "Cargo.lock": "db5eecfeabcd09a9001654515adc2161f723a96fdfc42eca17e18bd417845b00",
-    "package-lock.json": "e79408186a8fe22a8676d452e985f098a2233d8791e9d10b280923a002395000",
+    "Cargo.lock": "3d5b0e91a0b00e80b7920c067de532accd37265c4a629d23b89dda1f7dcfc1f0",
+    "package-lock.json": "922a521b4ca75094e2e740352a1e47a345c741175c137c8dd54ee22418e18191",
     "src-tauri/payload.json": "d2af84a3c046d9b5050e8c6fbef7baa02a1637e5b21de70d37b7555967247478",
     "src/models.rs": "0977729e7e08f3c13ba7295976fa5908391a12276917a12f054f3bca3ab19f9b",
     "licenses/WebView2-LICENSE.txt": "0af8f1b807512aae39c2ac1aa4d0cae65cabecb6fd554b8439a5162a0d6eca55",
@@ -16,8 +16,8 @@
     "scripts/check-windows.ps1": "aa91d680520be1c79021807768ea0b2099085e3606c0f2b95a2414bac799da16",
     "licenses/MIT.txt": "c43f56ab1c4a9c8366b6843ba495421ed57950827d5e0d82bc3b9021b8bc0444",
     "licenses/MPL-2.0.txt": "fab3dd6bdab226f1c08630b1dd917e11fcb4ec5e1e020e2c16f83a0a13863e85",
-    "src-tauri/src/gpu/installer.rs": "aa16b7d1d48feb35da1ef977c455981604de2f9769c1f9190384130a34e65142",
-    "src-tauri/gpu.json": "b74c14d31566efc38558d0a6bf76b5e4a0e0d2fb5da1bc118653e97d2f4fd179"
+    "src-tauri/src/gpu/installer.rs": "3dbd69ecf377133c992bfeeb7ae276574dfcd9ff0880ae795a81ac808f3c0a94",
+    "src-tauri/gpu.json": "61f15785841f0017879ca8dacaacb87023b61881afc9e6b0fa681cea52032b83"
   },
   "allowedLicenses": [
     "MIT",
@@ -194,7 +194,7 @@
         "appimage"
       ],
       "public": true,
-      "conditions": "CUDA, cuDNN, TensorRT, MIGraphX, ROCm and OpenVINO remain host-supplied. At user request, Windows can download and open pinned interactive CUDA and cuDNN installers directly from NVIDIA. Vendor installers are excluded from application packages. Optional Microsoft GPU ORT archives are installed only at user request."
+      "conditions": "CUDA, cuDNN, TensorRT, MIGraphX, ROCm and OpenVINO remain host-supplied. At user request, Windows can download and open pinned interactive CUDA and cuDNN installers directly from NVIDIA. Vendor installers are excluded from application packages. Optional Microsoft GPU ORT 1.32.0 archives for CUDA 12 and 13 are installed only at user request with their original LICENSE and ThirdPartyNotices.txt. Existing verified CUDA 12 caches may use 1.23.2."
     },
     {
       "id": "codec-patents",

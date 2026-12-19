@@ -1,7 +1,8 @@
-//! Only the two interactive NVIDIA installers can be launched by GPU setup.
+//! Only pinned interactive NVIDIA installers can be launched by GPU setup.
 #[cfg(windows)]
 use super::{CANCEL, progress};
-use super::{Downloads, INVALID, Reply, STORAGE, archive};
+use super::{Downloads, INVALID, Reply, STORAGE, Variant, archive};
+use resoglide_core::still::CudaCheck;
 #[cfg(windows)]
 use std::time::Duration;
 use std::{fs::File, path::Path, sync::atomic::AtomicBool};
@@ -27,6 +28,20 @@ const CUDNN: Installer = Installer {
     bytes: 737_292_504,
     sha256: "5c2222e0618eb893c35e0eba5f23bfa7ce8aa1b497e55142452b9ca27b9b1536",
 };
+
+const CUDNN_13: Installer = Installer {
+    part: "cudnn",
+    url: "https://developer.download.nvidia.com/compute/cudnn/9.29.0/local_installers/cudnn_9.29.0_windows_x86_64.exe",
+    bytes: 1_895_512_288,
+    sha256: "8ada1f7bf72ed78fbccf996ba890f7820abe42e519e961ba93258ad88a4e2653",
+};
+
+fn cudnn_installer(variant: Variant) -> &'static Installer {
+    match variant {
+        Variant::Cuda13 => &CUDNN_13,
+        Variant::Legacy | Variant::Cuda12 => &CUDNN,
+    }
+}
 
 impl Installer {
     fn pin(&self) -> crate::payload::FilePin {
@@ -88,25 +103,40 @@ fn needs_install(issue: Option<String>) -> Reply<bool> {
     }
 }
 
-#[cfg(windows)]
-fn missing() -> Reply<(bool, bool)> {
-    let host = resoglide_core::still::inspect_cuda_dependencies()?;
-    Ok((needs_install(host.toolkit)?, needs_install(host.cudnn)?))
+pub(super) fn sizes(variant: Variant, host: CudaCheck) -> Reply<(u64, u64)> {
+    let target = variant.target();
+    if host.version.is_some_and(|v| !target.compatible_runtime(v)) {
+        return Err(format!("cuda:version{}", target.number()));
+    }
+    if variant == Variant::Cuda13
+        && let Some(error) = host.toolkit
+    {
+        return Err(error);
+    }
+    Ok((
+        if needs_install(host.toolkit)? {
+            TOOLKIT.bytes
+        } else {
+            0
+        },
+        if needs_install(host.cudnn)? {
+            cudnn_installer(variant).bytes
+        } else {
+            0
+        },
+    ))
 }
 
 #[cfg(windows)]
-pub(super) fn requirements(dir: &Path) -> Reply<Downloads> {
-    let (toolkit, cudnn) = missing()?;
-    let package = super::Package::get("windows").ok_or(INVALID)?;
-    Ok(Downloads {
-        toolkit: if toolkit { TOOLKIT.bytes } else { 0 },
-        cudnn: if cudnn { CUDNN.bytes } else { 0 },
-        runtime: if package.verify(dir).is_ok() {
-            0
-        } else {
-            package.bytes()
-        },
-    })
+fn missing(variant: Variant) -> Reply<(bool, bool)> {
+    let [twelve, thirteen] = resoglide_core::still::inspect_cuda_dependencies()?;
+    let host = if variant == Variant::Cuda13 {
+        thirteen
+    } else {
+        twelve
+    };
+    let (toolkit, cudnn) = sizes(variant, host)?;
+    Ok((toolkit > 0, cudnn > 0))
 }
 
 // Never expand the approved download list if the machine changes during setup.
@@ -117,7 +147,7 @@ fn prepare(
 ) -> Reply<()> {
     let (mut toolkit, mut cudnn) = scan()?;
     if toolkit {
-        if plan.toolkit != TOOLKIT.bytes {
+        if plan.variant == Variant::Cuda13 || plan.toolkit != TOOLKIT.bytes {
             return Err("cuda:rescan".into());
         }
         run(&TOOLKIT)?;
@@ -127,10 +157,11 @@ fn prepare(
         }
     }
     if cudnn {
-        if plan.cudnn != CUDNN.bytes {
+        let item = cudnn_installer(plan.variant);
+        if plan.cudnn != item.bytes {
             return Err("cuda:rescan".into());
         }
-        run(&CUDNN)?;
+        run(item)?;
         if scan()? != (false, false) {
             return Err("cuda:cudnn".into());
         }
@@ -140,30 +171,34 @@ fn prepare(
 
 #[cfg(windows)]
 pub(super) fn install(app: &AppHandle, root: &Path, plan: &Downloads) -> Reply<()> {
-    prepare(plan, missing, |item| {
-        archive::checkpoint(&CANCEL)?;
-        let report = progress(app, item.part, item.bytes);
-        let response = reqwest::blocking::Client::builder()
-            .https_only(true)
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(12))
-            .timeout(Duration::from_secs(60))
-            .build()
-            .and_then(|client| client.get(item.url).send())
-            .and_then(|r| r.error_for_status())
-            .map_err(|_| "network")?;
-        if response.status() != reqwest::StatusCode::OK
-            || response.content_length().is_some_and(|n| n != item.bytes)
-        {
-            return Err(INVALID.into());
-        }
-        item.stage(root, response, &CANCEL, report, |path| {
-            super::stage(app, item.part, "install", 0, 0);
-            launch(path)
-        })?;
-        super::stage(app, item.part, "check", 0, 0);
-        archive::checkpoint(&CANCEL)
-    })
+    prepare(
+        plan,
+        || missing(plan.variant),
+        |item| {
+            archive::checkpoint(&CANCEL)?;
+            let report = progress(app, item.part, item.bytes);
+            let response = reqwest::blocking::Client::builder()
+                .https_only(true)
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(12))
+                .timeout(Duration::from_secs(60))
+                .build()
+                .and_then(|client| client.get(item.url).send())
+                .and_then(|r| r.error_for_status())
+                .map_err(|_| "network")?;
+            if response.status() != reqwest::StatusCode::OK
+                || response.content_length().is_some_and(|n| n != item.bytes)
+            {
+                return Err(INVALID.into());
+            }
+            item.stage(root, response, &CANCEL, report, |path| {
+                super::stage(app, item.part, "install", 0, 0);
+                launch(path)
+            })?;
+            super::stage(app, item.part, "check", 0, 0);
+            archive::checkpoint(&CANCEL)
+        },
+    )
 }
 
 #[cfg(windows)]
@@ -255,6 +290,53 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the CUDA 13 cuDNN installer in RESOGLIDE_NVIDIA_INSTALLERS"]
+    fn official_cuda13_installer() {
+        let Some(root) =
+            std::env::var_os("RESOGLIDE_NVIDIA_INSTALLERS").map(std::path::PathBuf::from)
+        else {
+            return;
+        };
+        assert!(crate::payload::verify(
+            &root.join(CUDNN_13.name()),
+            &CUDNN_13.pin()
+        ));
+    }
+
+    #[test]
+    fn cuda13_uses_matching_cudnn_and_never_chains_the_cuda12_installer() {
+        let mut plan = Downloads {
+            cuda_version: None,
+            variant: Variant::Cuda13,
+            toolkit: 0,
+            cudnn: 1895512288,
+            runtime: 0,
+        };
+        let mut scans = [(false, true), (false, false)].into_iter();
+        let mut installed = vec![];
+        prepare(
+            &plan,
+            || Ok(scans.next().unwrap()),
+            |item| {
+                installed.push(item.name().to_owned());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(installed, ["cudnn_9.29.0_windows_x86_64.exe"]);
+        plan.toolkit = TOOLKIT.bytes;
+        assert_eq!(
+            prepare(&plan, || Ok((true, false)), |_| panic!()).unwrap_err(),
+            "cuda:rescan"
+        );
+        plan.cudnn = CUDNN.bytes;
+        assert_eq!(
+            prepare(&plan, || Ok((false, true)), |_| panic!()).unwrap_err(),
+            "cuda:rescan"
+        );
+    }
+
+    #[test]
     fn only_verified_downloads_reach_launch_and_staging_is_temporary() {
         let item = Installer {
             part: "toolkit",
@@ -298,6 +380,8 @@ mod tests {
     fn both_cache_states_require_the_same_vendor_checks() {
         for runtime in [0, 326087140] {
             let plan = Downloads {
+                cuda_version: None,
+                variant: Variant::Cuda12,
                 toolkit: TOOLKIT.bytes,
                 cudnn: CUDNN.bytes,
                 runtime,
@@ -321,6 +405,8 @@ mod tests {
     #[test]
     fn skips_installed_or_newly_working_components() {
         let plan = Downloads {
+            cuda_version: None,
+            variant: Variant::Cuda12,
             toolkit: TOOLKIT.bytes,
             cudnn: CUDNN.bytes,
             runtime: 0,
@@ -346,6 +432,20 @@ mod tests {
     }
 
     #[test]
+    fn recheck_blocks_a_modern_package_on_an_older_cuda12_toolkit() {
+        let older = || CudaCheck {
+            version: Some(12060),
+            cudnn: Some("cuda:missing:cudnn64_9.dll".into()),
+            ..CudaCheck::default()
+        };
+        assert_eq!(
+            sizes(Variant::Cuda12, older()).unwrap_err(),
+            "cuda:version12"
+        );
+        assert_eq!(sizes(Variant::Legacy, older()).unwrap(), (0, CUDNN.bytes));
+    }
+
+    #[test]
     fn an_unloadable_dll_needs_repair_instead_of_another_download() {
         assert!(!needs_install(None).unwrap());
         assert!(needs_install(Some("cuda:missing:cudart64_12.dll".into())).unwrap());
@@ -361,6 +461,8 @@ mod tests {
     #[test]
     fn failure_never_chains_into_another_installer() {
         let mut plan = Downloads {
+            cuda_version: None,
+            variant: Variant::Cuda12,
             toolkit: TOOLKIT.bytes,
             cudnn: 0,
             runtime: 0,

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+	gpuComponents,
 	setupBytes,
 	componentState,
 	installerHint,
@@ -128,7 +129,7 @@ test("Windows setup counts only approved downloads and never marks untested cuDN
 
 test("setup instructions distinguish Windows consent, CUDA selection and reboot", () => {
 	for (const tr of [true, false]) {
-		assert.match(installerHint("cudnn", tr), /CUDA 12\.9/);
+		assert.match(installerHint("cudnn", tr, "cuda12"), /CUDA 12\.x/);
 		assert.match(installerHint("toolkit", tr), /NVIDIA/);
 		assert.match(
 			gpuError("cuda:reboot", tr),
@@ -144,5 +145,41 @@ test("setup instructions distinguish Windows consent, CUDA selection and reboot"
 		]) {
 			assert.notEqual(gpuError(`cuda:${issue}`, tr), gpuError("unknown", tr));
 		}
+	}
+});
+
+test("CUDA labels distinguish the selected major and previously verified runtime", () => {
+	assert.equal(gpuName("cuda", true, "cuda13"), "NVIDIA CUDA 13");
+	assert.equal(gpuName("cuda", false, "cuda12"), "NVIDIA CUDA 12");
+	assert.equal(gpuName("cuda", true, "cuda"), "NVIDIA CUDA 12");
+	assert.equal(gpuComponents("cuda13").toolkit, "CUDA Toolkit 13");
+	assert.equal(gpuComponents("cuda13").runtime, "ONNX Runtime 1.32.0");
+	assert.equal(gpuComponents("cuda").runtime, "ONNX Runtime 1.23.2");
+	assert.equal(setupBytes({ toolkit: 0, cudnn: 0, runtime: 0 }), 0);
+	assert.equal(
+		setupBytes({ toolkit: 0, cudnn: 1895512288, runtime: 321768973 }),
+		2217281261,
+	);
+});
+
+test("setup instructions and dependency errors identify CUDA 13 without recommending 12", () => {
+	for (const tr of [true, false]) {
+		assert.match(installerHint("cudnn", tr, "cuda13"), /CUDA 13/);
+		assert.match(gpuError("cuda:load:cublas64_13.dll", tr), /CUDA Toolkit 13/);
+		assert.match(gpuError("cuda:driver13", tr), /CUDA 13/);
+		assert.match(
+			gpuError("cuda:missing:libcublasLt.so.13", tr),
+			/libcublasLt.so.13/,
+		);
+		assert.match(gpuError("cuda:cudnn13", tr), /CUDA 13/);
+		assert.doesNotMatch(gpuError("cuda:load:cudnn64_9.dll", tr), /CUDA 12 /);
+	}
+});
+
+test("display the toolkit minor but guide cuDNN setup by CUDA family", () => {
+	assert.equal(gpuComponents("cuda13", 13050).toolkit, "CUDA Toolkit 13.5");
+	for (const tr of [true, false]) {
+		assert.match(installerHint("cudnn", tr, "cuda12"), /CUDA 12\.x/);
+		assert.match(installerHint("cudnn", tr, "cuda13"), /CUDA 13\.x/);
 	}
 });

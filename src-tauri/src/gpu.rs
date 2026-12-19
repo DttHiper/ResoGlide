@@ -2,13 +2,14 @@
 mod archive;
 #[cfg(any(windows, test))]
 mod installer;
+mod plan;
 mod system;
 
 use crate::{
     Reply, assets,
     updater::{JobKind, MaintenanceGate},
 };
-use archive::Package;
+use archive::{Package, Variant};
 use resoglide_core::{media::bounded, still};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -43,8 +44,9 @@ pub enum Kind {
 enum Selection {
     #[default]
     Default,
-    Cuda,
     System(system::Link),
+    #[serde(untagged)]
+    Cuda(Variant),
 }
 
 #[derive(Serialize)]
@@ -54,8 +56,8 @@ pub struct Status {
     selected: Kind,
     restart: bool,
     issue: Option<&'static str>,
-    bytes: u64,
-    cached: bool,
+    active_cuda: Option<Variant>,
+    selected_cuda: Option<Variant>,
 }
 
 fn root(app: &AppHandle) -> Reply<PathBuf> {
@@ -80,8 +82,16 @@ impl Selection {
     fn kind(&self) -> Kind {
         match self {
             Self::Default => Kind::Default,
-            Self::Cuda => Kind::Cuda,
+            Self::Cuda(_) => Kind::Cuda,
             Self::System(link) => link.kind,
+        }
+    }
+
+    fn variant(&self) -> Option<Variant> {
+        if let Self::Cuda(v) = self {
+            Some(*v)
+        } else {
+            None
         }
     }
 
@@ -108,9 +118,10 @@ impl Selection {
     fn activate(&self, root: &Path, default: &Path, cache: Option<&Path>) -> Reply<()> {
         match self {
             Self::Default => assets::load_default(default, cache),
-            Self::Cuda => {
-                let dir = Package::get(OS).ok_or(INVALID)?.verify(root)?;
-                still::init_cuda_runtime(&dir, cache)
+            Self::Cuda(variant) => {
+                let package = Package::get(OS, *variant).ok_or(INVALID)?;
+                let path = package.library(root)?;
+                still::init_cuda_runtime(&path, cache, variant.target())
             }
             Self::System(link) => {
                 link.verify()?;
@@ -161,7 +172,6 @@ pub fn status(app: &AppHandle) -> Option<Status> {
     if !supported() {
         return None;
     }
-    let package = Package::get(OS)?;
     let _ = assets::init(app);
     let active = STARTUP.get();
     let dir = root(app);
@@ -182,13 +192,15 @@ pub fn status(app: &AppHandle) -> Option<Status> {
         selected: next.kind(),
         restart: active.is_some_and(|(s, _)| *s != next) && issue.is_none(),
         issue,
-        bytes: package.bytes(),
-        cached: dir.is_ok_and(|p| package.directory(&p).is_dir()),
+        active_cuda: active.and_then(|(s, _)| s.variant()),
+        selected_cuda: next.variant(),
     })
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Downloads {
+    cuda_version: Option<u32>,
+    variant: Variant,
     toolkit: u64,
     cudnn: u64,
     runtime: u64,
@@ -196,14 +208,12 @@ pub struct Downloads {
 
 #[tauri::command]
 pub async fn gpu_requirements(app: AppHandle) -> Reply<Downloads> {
-    #[cfg(windows)]
-    if supported() {
-        return tauri::async_runtime::spawn_blocking(move || installer::requirements(&root(&app)?))
-            .await
-            .map_err(|_| "runtime")?;
+    if !supported() {
+        return Err("unsupported".into());
     }
-    let _ = app;
-    Err("unsupported".into())
+    tauri::async_runtime::spawn_blocking(move || plan::requirements(&root(&app)?))
+        .await
+        .map_err(|_| "runtime")?
 }
 
 #[derive(Clone, Serialize)]
@@ -248,7 +258,6 @@ pub fn cancel_gpu_install() {
 pub async fn gpu_runtime(
     app: AppHandle,
     action: Kind,
-    download: bool,
     approved: Option<Downloads>,
 ) -> Reply<Status> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -273,18 +282,15 @@ pub async fn gpu_runtime(
         let selected = match action {
             Kind::Default => Some(Selection::Default),
             Kind::Cuda => {
-                let package = Package::get(OS).ok_or(INVALID)?;
-                #[cfg(windows)]
-                {
-                    let plan = approved.ok_or("cuda:rescan")?;
-                    if download != (plan.runtime == package.bytes()) {
-                        return Err("cuda:rescan".into());
-                    }
-                    installer::install(&app, &dir, &plan)?;
+                let preview = approved.ok_or("cuda:rescan")?;
+                let current = plan::requirements(&dir)?;
+                if !preview.allows(&current) {
+                    return Err("cuda:rescan".into());
                 }
-                #[cfg(not(windows))]
-                let _ = approved;
-                if download {
+                let package = Package::get(OS, current.variant).ok_or(INVALID)?;
+                #[cfg(windows)]
+                installer::install(&app, &dir, &current)?;
+                if current.runtime > 0 {
                     package.install(
                         &dir,
                         true,
@@ -295,7 +301,7 @@ pub async fn gpu_runtime(
                     stage(&app, "runtime", "check", 0, 0);
                     package.install(&dir, false, &CANCEL, |_| {})?;
                 }
-                Some(Selection::Cuda)
+                Some(Selection::Cuda(current.variant))
             }
             Kind::Migraphx | Kind::Openvino if OS == "linux" => {
                 let file = app
@@ -329,8 +335,15 @@ fn selection_is_atomic_and_reset_repairs_corruption() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path();
     assert_eq!(Selection::read(dir).unwrap(), Selection::Default);
-    Selection::Cuda.save(dir).unwrap();
-    assert_eq!(Selection::read(dir).unwrap(), Selection::Cuda);
+    fs::write(dir.join("selection.json"), br#""cuda""#).unwrap();
+    assert_eq!(
+        Selection::read(dir).unwrap(),
+        Selection::Cuda(Variant::Legacy)
+    );
+    for variant in [Variant::Cuda12, Variant::Cuda13] {
+        Selection::Cuda(variant).save(dir).unwrap();
+        assert_eq!(Selection::read(dir).unwrap(), Selection::Cuda(variant));
+    }
     fs::write(dir.join("selection.json"), b"unknown").unwrap();
     assert!(Selection::read(dir).is_err());
     Selection::Default.save(dir).unwrap();

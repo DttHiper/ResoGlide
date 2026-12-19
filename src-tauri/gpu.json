@@ -1,88 +1,264 @@
 {
   "windows": {
-    "archive": "onnxruntime-win-x64-gpu-1.23.2.zip",
-    "bytes": 326087140,
-    "sha256": "e77afdbbc2b8cb6da4e5a50d89841b48c44f3e47dce4fb87b15a2743786d0bb9",
-    "files": [
-      {
-        "name": "onnxruntime.dll",
-        "offset": 154784,
-        "bytes": 14596640,
-        "sha256": "c6025322130f27a72dca766fd006d9dd0617b74e576e70f4c8c30978f9cda82c"
-      },
-      {
-        "name": "onnxruntime_providers_cuda.dll",
-        "offset": 77460572,
-        "bytes": 333806624,
-        "sha256": "cfbc1a2695c0a8ece2a9ab353ceacdab6c1e8b6dee49c754c2aef20963f41c82"
-      },
-      {
-        "name": "onnxruntime_providers_shared.dll",
-        "offset": 321545578,
-        "bytes": 22048,
-        "sha256": "00c2b097fd23ead95b202b6be5754db5522f668466935f79a0cd170d8feed712"
-      },
-      {
-        "name": "onnxruntime_providers_tensorrt.dll",
-        "offset": 321623867,
-        "bytes": 828472,
-        "sha256": "ec19d9a1a5b9a07301d87412baeae16496891157ee717715faa3ac4dcbf5f6ff"
-      },
-      {
-        "name": "LICENSE",
-        "offset": 326046151,
-        "bytes": 1094,
-        "sha256": "c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674"
-      },
-      {
-        "name": "ThirdPartyNotices.txt",
-        "offset": 326049424,
-        "bytes": 333022,
-        "sha256": "e00f828e0a33de591a355ae6606d2625f5758da7d2c844db7821c9dd3e3647b6"
-      }
-    ]
+    "cuda": {
+      "archive": "onnxruntime-win-x64-gpu-1.23.2.zip",
+      "bytes": 326087140,
+      "sha256": "e77afdbbc2b8cb6da4e5a50d89841b48c44f3e47dce4fb87b15a2743786d0bb9",
+      "files": [
+        {
+          "name": "onnxruntime.dll",
+          "offset": 154784,
+          "bytes": 14596640,
+          "sha256": "c6025322130f27a72dca766fd006d9dd0617b74e576e70f4c8c30978f9cda82c"
+        },
+        {
+          "name": "onnxruntime_providers_cuda.dll",
+          "offset": 77460572,
+          "bytes": 333806624,
+          "sha256": "cfbc1a2695c0a8ece2a9ab353ceacdab6c1e8b6dee49c754c2aef20963f41c82"
+        },
+        {
+          "name": "onnxruntime_providers_shared.dll",
+          "offset": 321545578,
+          "bytes": 22048,
+          "sha256": "00c2b097fd23ead95b202b6be5754db5522f668466935f79a0cd170d8feed712"
+        },
+        {
+          "name": "onnxruntime_providers_tensorrt.dll",
+          "offset": 321623867,
+          "bytes": 828472,
+          "sha256": "ec19d9a1a5b9a07301d87412baeae16496891157ee717715faa3ac4dcbf5f6ff"
+        },
+        {
+          "name": "LICENSE",
+          "offset": 326046151,
+          "bytes": 1094,
+          "sha256": "c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674"
+        },
+        {
+          "name": "ThirdPartyNotices.txt",
+          "offset": 326049424,
+          "bytes": 333022,
+          "sha256": "e00f828e0a33de591a355ae6606d2625f5758da7d2c844db7821c9dd3e3647b6"
+        }
+      ]
+    },
+    "cuda12": {
+      "archive": "onnxruntime-win-x64-gpu_cuda12-1.32.0.zip",
+      "bytes": 463230136,
+      "sha256": "11b2ee6bc3c25b559503ec52eca14515d6e38dc4c532cc3017644b0f01d83a39",
+      "files": [
+        {
+          "name": "onnxruntime.dll",
+          "offset": 240004,
+          "bytes": 21034296,
+          "sha256": "b46362ff74fba5e7e21e673bbea448b1c8919f722026d43b83d6e6bd0c952850"
+        },
+        {
+          "name": "onnxruntime_providers_cuda.dll",
+          "offset": 89269982,
+          "bytes": 440230200,
+          "sha256": "5a7b27cb7618eb220d77981597e82a1c6d7e9fbab1d9e033255bec568b4d0d78"
+        },
+        {
+          "name": "onnxruntime_providers_shared.dll",
+          "offset": 457361141,
+          "bytes": 21856,
+          "sha256": "3d738919fe0260437e2d1952d69d63d4a4fa4518da38db06db9c22ee202b5239"
+        },
+        {
+          "name": "onnxruntime_providers_tensorrt.dll",
+          "offset": 457437559,
+          "bytes": 877920,
+          "sha256": "7ea59ae75ccc42b0db6ca1066396a79770aacdde5164f45348774c3d19ecbab7"
+        },
+        {
+          "name": "LICENSE",
+          "offset": 463185982,
+          "bytes": 1094,
+          "sha256": "c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674"
+        },
+        {
+          "name": "ThirdPartyNotices.txt",
+          "offset": 463190813,
+          "bytes": 341120,
+          "sha256": "bf8073fd6a112ac2a656bb60799652127e881689e51d37ad20df446cd5188b2d"
+        }
+      ]
+    },
+    "cuda13": {
+      "archive": "onnxruntime-win-x64-gpu_cuda13-1.32.0.zip",
+      "bytes": 321768973,
+      "sha256": "caa79b622b24861cfd8f0ad91d3e17eedad7dfc1bb9b23f6bdff70fa5a0f2351",
+      "files": [
+        {
+          "name": "onnxruntime.dll",
+          "offset": 240004,
+          "bytes": 21034296,
+          "sha256": "482ef0ced4d3dd035e61066e8672bae02b32ab835dc49a2ffc154809c94149c6"
+        },
+        {
+          "name": "onnxruntime_providers_cuda.dll",
+          "offset": 89321520,
+          "bytes": 195548512,
+          "sha256": "a101b256c0dc39280542b517d911e006bde3719aaf5b3e7ad8b5af74642b967f"
+        },
+        {
+          "name": "onnxruntime_providers_shared.dll",
+          "offset": 315724715,
+          "bytes": 21816,
+          "sha256": "c65bec36d453ae3439c6eeac993d6c989c1328a0ae11e079c9cdd9f7fbc6eec9"
+        },
+        {
+          "name": "onnxruntime_providers_tensorrt.dll",
+          "offset": 315800651,
+          "bytes": 890720,
+          "sha256": "7d214b5e721935dff736d652e51f1918d96c85a7b92feef244ff260550ba85ea"
+        },
+        {
+          "name": "LICENSE",
+          "offset": 321724819,
+          "bytes": 1094,
+          "sha256": "c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674"
+        },
+        {
+          "name": "ThirdPartyNotices.txt",
+          "offset": 321729650,
+          "bytes": 341120,
+          "sha256": "bf8073fd6a112ac2a656bb60799652127e881689e51d37ad20df446cd5188b2d"
+        }
+      ]
+    }
   },
   "linux": {
-    "archive": "onnxruntime-linux-x64-gpu-1.23.2.tgz",
-    "bytes": 240893669,
-    "sha256": "2083e361072a79ce16a90dcd5f5cb3ab92574a82a3ce0ac01e5cfa3158176f53",
-    "files": [
-      {
-        "name": "libonnxruntime_providers_tensorrt.so",
-        "offset": 794112,
-        "bytes": 830120,
-        "sha256": "57b27cbd69e488df5e0bfe0368208926ab699cb9d0e83d3734754febeecb4509"
-      },
-      {
-        "name": "libonnxruntime.so.1.23.2",
-        "offset": 1625088,
-        "bytes": 23921240,
-        "sha256": "dfca180cdcb0d79fb64a5a548da34cdea810d5145520f59c8b12201802966716"
-      },
-      {
-        "name": "libonnxruntime_providers_shared.so",
-        "offset": 25547264,
-        "bytes": 14632,
-        "sha256": "ebbfc73b7da61d56eba58cb3eb76caa6dcba8b3026f1d75626bb580ffe3cb69b"
-      },
-      {
-        "name": "libonnxruntime_providers_cuda.so",
-        "offset": 25562624,
-        "bytes": 368483592,
-        "sha256": "78760bb32dcebf7997c6b2300b1d3cbcf3aee8e297998bc4f76c7e1b84c116f1"
-      },
-      {
-        "name": "ThirdPartyNotices.txt",
-        "offset": 394061312,
-        "bytes": 326866,
-        "sha256": "e9e90971a8e75a9a8ac0c6412e29c1202d079998389915aa485f46c816c3b4cc"
-      },
-      {
-        "name": "LICENSE",
-        "offset": 394388992,
-        "bytes": 1073,
-        "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
-      }
-    ]
+    "cuda": {
+      "archive": "onnxruntime-linux-x64-gpu-1.23.2.tgz",
+      "bytes": 240893669,
+      "sha256": "2083e361072a79ce16a90dcd5f5cb3ab92574a82a3ce0ac01e5cfa3158176f53",
+      "files": [
+        {
+          "name": "libonnxruntime_providers_tensorrt.so",
+          "offset": 794112,
+          "bytes": 830120,
+          "sha256": "57b27cbd69e488df5e0bfe0368208926ab699cb9d0e83d3734754febeecb4509"
+        },
+        {
+          "name": "libonnxruntime.so.1.23.2",
+          "offset": 1625088,
+          "bytes": 23921240,
+          "sha256": "dfca180cdcb0d79fb64a5a548da34cdea810d5145520f59c8b12201802966716"
+        },
+        {
+          "name": "libonnxruntime_providers_shared.so",
+          "offset": 25547264,
+          "bytes": 14632,
+          "sha256": "ebbfc73b7da61d56eba58cb3eb76caa6dcba8b3026f1d75626bb580ffe3cb69b"
+        },
+        {
+          "name": "libonnxruntime_providers_cuda.so",
+          "offset": 25562624,
+          "bytes": 368483592,
+          "sha256": "78760bb32dcebf7997c6b2300b1d3cbcf3aee8e297998bc4f76c7e1b84c116f1"
+        },
+        {
+          "name": "ThirdPartyNotices.txt",
+          "offset": 394061312,
+          "bytes": 326866,
+          "sha256": "e9e90971a8e75a9a8ac0c6412e29c1202d079998389915aa485f46c816c3b4cc"
+        },
+        {
+          "name": "LICENSE",
+          "offset": 394388992,
+          "bytes": 1073,
+          "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
+        }
+      ]
+    },
+    "cuda12": {
+      "archive": "onnxruntime-linux-x64-gpu_cuda12-1.32.0.tgz",
+      "bytes": 464621578,
+      "sha256": "78d4893569fb3a9ed61cb860a89241133c33e09b08d25043a1b6e72bd918099b",
+      "files": [
+        {
+          "name": "ThirdPartyNotices.txt",
+          "offset": 1024,
+          "bytes": 334795,
+          "sha256": "d8696258afcf9df7827a5e01d6b6d55ee9b461b4e82020f5f48242deb9cc2270"
+        },
+        {
+          "name": "libonnxruntime_providers_shared.so",
+          "offset": 353792,
+          "bytes": 14632,
+          "sha256": "556fcbdd79f47d11a4efd24d6927a2603848bd89e52d7fd8f05a6963b055f5c4"
+        },
+        {
+          "name": "libonnxruntime_providers_cuda.so",
+          "offset": 369152,
+          "bytes": 642566816,
+          "sha256": "d6ee6c4823ca1e0ee55605fa7d8c2eb4812a4afff8a75e7df31cc6eade045b99"
+        },
+        {
+          "name": "libonnxruntime_providers_tensorrt.so",
+          "offset": 642938880,
+          "bytes": 1081016,
+          "sha256": "453e92a1a510a4eb30d4e8e0ba0c891a78e6612cbbe4529f4221fe73af5319d3"
+        },
+        {
+          "name": "libonnxruntime.so.1.32.0",
+          "offset": 644020736,
+          "bytes": 38068736,
+          "sha256": "34671ffdab894f2a8e17d541c83fdb3e9c2aa1ec1447dadefcf3ca723b3d3fe9"
+        },
+        {
+          "name": "LICENSE",
+          "offset": 683259904,
+          "bytes": 1073,
+          "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
+        }
+      ]
+    },
+    "cuda13": {
+      "archive": "onnxruntime-linux-x64-gpu_cuda13-1.32.0.tgz",
+      "bytes": 245630872,
+      "sha256": "f7f4bdaa2db5edd0652e9c205f2cba18317f74af3bf2fdeefa34b5af160f10f0",
+      "files": [
+        {
+          "name": "libonnxruntime_providers_cuda.so",
+          "offset": 1171456,
+          "bytes": 289454752,
+          "sha256": "2b43d6c403f711c13a9403f54bd6c9682fed5dd652ca411a1d9c2ae28e264426"
+        },
+        {
+          "name": "libonnxruntime.so.1.32.0",
+          "offset": 290640384,
+          "bytes": 38068736,
+          "sha256": "36127776a276532a7b5c9470a603fdcf08afc7cd7db22b7d4622d52b815b751b"
+        },
+        {
+          "name": "libonnxruntime_providers_tensorrt.so",
+          "offset": 328709632,
+          "bytes": 1081016,
+          "sha256": "bde003308a10e2f1a322f7a9b46a45d59b7f5b0edb277889778ce20ce833efd7"
+        },
+        {
+          "name": "libonnxruntime_providers_shared.so",
+          "offset": 329791488,
+          "bytes": 14632,
+          "sha256": "556fcbdd79f47d11a4efd24d6927a2603848bd89e52d7fd8f05a6963b055f5c4"
+        },
+        {
+          "name": "LICENSE",
+          "offset": 329813504,
+          "bytes": 1073,
+          "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
+        },
+        {
+          "name": "ThirdPartyNotices.txt",
+          "offset": 329815552,
+          "bytes": 334795,
+          "sha256": "d8696258afcf9df7827a5e01d6b6d55ee9b461b4e82020f5f48242deb9cc2270"
+        }
+      ]
+    }
   }
 }

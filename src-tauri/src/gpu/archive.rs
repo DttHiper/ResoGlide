@@ -1,10 +1,10 @@
-//! The two immutable Microsoft archives have a compiled extraction index. ZIP
+//! The immutable Microsoft archives have a compiled extraction index. ZIP
 //! offsets point to raw DEFLATE streams, tar offsets to uncompressed file data.
 //! No archive-provided path, link, length or permission is used for extraction.
 use super::{INVALID, Reply, STORAGE};
 use crate::payload::{self, FilePin};
 use flate2::read::{DeflateDecoder, GzDecoder};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
@@ -15,6 +15,18 @@ use std::{
     time::Duration,
 };
 use tempfile::tempdir_in;
+
+pub(super) const CURRENT_VERSION: &str = "1.32.0";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Variant {
+    // The original "cuda" selection and directory are still usable offline.
+    #[serde(rename = "cuda")]
+    Legacy,
+    Cuda12,
+    Cuda13,
+}
 
 #[derive(Deserialize)]
 struct Member {
@@ -71,10 +83,10 @@ pub(super) fn copy_verified(
 }
 
 impl Package {
-    pub fn get(os: &str) -> Option<Self> {
-        serde_json::from_str::<HashMap<String, Self>>(include_str!("../../gpu.json"))
-            .expect("compiled GPU pins")
-            .remove(os)
+    pub fn get(os: &str, variant: Variant) -> Option<Self> {
+        let mut pins: HashMap<String, HashMap<Variant, Self>> =
+            serde_json::from_str(include_str!("../../gpu.json")).expect("compiled GPU pins");
+        pins.get_mut(os)?.remove(&variant)
     }
 
     pub fn bytes(&self) -> u64 {
@@ -103,6 +115,16 @@ impl Package {
         Ok(dir)
     }
 
+    pub fn library(&self, root: &Path) -> Reply<PathBuf> {
+        let dir = self.verify(root)?;
+        let entry = self
+            .files
+            .iter()
+            .find(|m| m.name == "onnxruntime.dll" || m.name.starts_with("libonnxruntime.so."))
+            .ok_or(INVALID)?;
+        Ok(dir.join(&entry.name))
+    }
+
     pub fn install(
         &self,
         root: &Path,
@@ -113,12 +135,12 @@ impl Package {
         if self.verify(root).is_ok() {
             return checkpoint(cancel);
         }
-        if !download {
+        if !download || !self.archive.contains(CURRENT_VERSION) {
             return Err(INVALID.into());
         }
         checkpoint(cancel)?;
         let url = format!(
-            "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/{}",
+            "https://github.com/microsoft/onnxruntime/releases/download/v{CURRENT_VERSION}/{}",
             self.archive
         );
         let response = reqwest::blocking::Client::builder()
@@ -220,6 +242,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn each_platform_has_separate_cuda_builds_and_the_previous_offline_cache() {
+        for os in ["windows", "linux"] {
+            for (key, suffix) in [
+                (Variant::Legacy, "gpu-1.23.2"),
+                (Variant::Cuda12, "gpu_cuda12-1.32.0"),
+                (Variant::Cuda13, "gpu_cuda13-1.32.0"),
+            ] {
+                let pkg = Package::get(os, key).expect("missing GPU build");
+                let name = pkg.archive;
+                assert!(name.contains(suffix));
+            }
+        }
+    }
+
+    #[test]
     fn reject_truncation_overflow_corruption_and_cancel() {
         let pin = FilePin {
             bytes: 3,
@@ -244,10 +281,10 @@ mod tests {
             assert_eq!(result.err().as_deref(), expected);
             assert!(output.len() <= 3);
         }
-        assert!(Package::get("macos").is_none());
+        assert!(Package::get("macos", Variant::Cuda12).is_none());
         let root = tempfile::tempdir().unwrap();
         for os in ["windows", "linux"] {
-            let pkg = Package::get(os).unwrap();
+            let pkg = Package::get(os, Variant::Cuda12).unwrap();
             let cancelled = AtomicBool::new(false);
             assert_eq!(
                 pkg.install(root.path(), false, &cancelled, |_| {})
@@ -264,29 +301,41 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires both official GPU archives in RESOGLIDE_GPU_ARCHIVES"]
+    #[ignore = "requires the four current official GPU archives in RESOGLIDE_GPU_ARCHIVES"]
     fn official_archives() {
         let Some(fixtures) = std::env::var_os("RESOGLIDE_GPU_ARCHIVES").map(PathBuf::from) else {
             return;
         };
         for os in ["linux", "windows"] {
-            let pkg = Package::get(os).unwrap();
-            let root = tempfile::tempdir().unwrap();
-            let mut n = 0;
-            pkg.stage(
-                root.path(),
-                File::open(fixtures.join(&pkg.archive)).unwrap(),
-                &AtomicBool::new(false),
-                |v| n = v,
-            )
-            .unwrap();
-            assert_eq!(n, pkg.bytes());
-            let dir = pkg.verify(root.path()).unwrap();
-            fs::write(dir.join("extra"), b"x").unwrap();
-            assert!(pkg.verify(root.path()).is_err());
-            fs::remove_file(dir.join("extra")).unwrap();
-            fs::write(dir.join(&pkg.files[0].name), b"x").unwrap();
-            assert!(pkg.verify(root.path()).is_err());
+            for variant in [Variant::Cuda12, Variant::Cuda13] {
+                let pkg = Package::get(os, variant).unwrap();
+                let root = tempfile::tempdir().unwrap();
+                let mut n = 0;
+                pkg.stage(
+                    root.path(),
+                    File::open(fixtures.join(&pkg.archive)).unwrap(),
+                    &AtomicBool::new(false),
+                    |v| n = v,
+                )
+                .unwrap();
+                assert_eq!(n, pkg.bytes());
+                let dir = pkg.verify(root.path()).unwrap();
+                pkg.install(root.path(), true, &AtomicBool::new(false), |_| {
+                    panic!("cache hit must not download")
+                })
+                .unwrap();
+                assert!(
+                    Package::get(os, Variant::Legacy)
+                        .unwrap()
+                        .verify(root.path())
+                        .is_err()
+                );
+                fs::write(dir.join("extra"), b"x").unwrap();
+                assert!(pkg.verify(root.path()).is_err());
+                fs::remove_file(dir.join("extra")).unwrap();
+                fs::write(dir.join(&pkg.files[0].name), b"x").unwrap();
+                assert!(pkg.verify(root.path()).is_err());
+            }
         }
     }
 }
