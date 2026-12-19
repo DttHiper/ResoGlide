@@ -40,6 +40,23 @@
 > **Supported platforms:** macOS Apple Silicon (arm64), Windows x64, and Linux x64. Intel macOS is not supported.
 > **Note:** AI enhancement may invent details that were not in the original media.
 
+## Download & installation
+
+Download the latest installer for your platform from [GitHub Releases](https://github.com/DttHiper/ResoGlide/releases/latest):
+
+- **macOS (Apple Silicon):**
+  1. Download `ResoGlide-macOS-arm64.dmg`, open it, and drag `ResoGlide.app` into `Applications`.
+  2. Because ResoGlide is distributed free without an Apple Developer notarization certificate, macOS Gatekeeper may show *"ResoGlide is damaged and can't be opened"* on first launch. Clear the quarantine attribute once in Terminal and launch normally:
+     ```zsh
+     xattr -cr /Applications/ResoGlide.app
+     ```
+- **Windows (x64):**
+  1. Download and run `ResoGlide-Windows-x64-setup.exe`.
+  2. If Windows SmartScreen appears, click **More info → Run anyway**.
+- **Linux (x64):**
+  - Debian / Ubuntu: `sudo apt install ./ResoGlide-Linux-x64.deb`
+  - Fedora / RHEL: `sudo dnf install ./ResoGlide-Linux-x64.rpm`
+
 ## Quick start (development)
 
 Requires **Rust 1.100.0**, **Node 26.13.1**, and the [Tauri v2 prerequisites](https://v2.tauri.app/start/prerequisites/).

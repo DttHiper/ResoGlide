@@ -125,6 +125,15 @@ jobs:
           - **Windows (x64):** \`ResoGlide-Windows-x64-setup.exe\` — Run the installer to install ResoGlide.
           - **Linux (x64 · Debian/Ubuntu):** \`ResoGlide-Linux-x64.deb\` — Install with \`sudo apt install ./ResoGlide-Linux-x64.deb\`.
           - **Linux (x64 · Fedora/RHEL):** \`ResoGlide-Linux-x64.rpm\` — Install with \`sudo dnf install ./ResoGlide-Linux-x64.rpm\`.
+
+          ### Installation Notes
+
+          - **macOS:** After dragging \`ResoGlide.app\` to \`Applications\`, if macOS shows *"ResoGlide is damaged and can't be opened"* (because the app is unsigned/unnotarized), run once in Terminal:
+            \`\`\`zsh
+            xattr -cr /Applications/ResoGlide.app
+            \`\`\`
+          - **Windows:** If SmartScreen appears when running the installer, click **More info → Run anyway**.
+          - **AI Models & FFmpeg:** After launching ResoGlide, open **Manage models** to download or import AI models locally, and **Settings → Dependency setup** if you want to enable video processing with local FFmpeg 6+.
           EOF
 
       - name: Publish GitHub Release

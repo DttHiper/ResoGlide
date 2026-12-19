@@ -40,6 +40,23 @@
 > **Desteklenen platformlar:** macOS Apple Silicon (arm64), Windows x64 ve Linux x64. Intel Mac desteklenmez.
 > **Not:** Yapay zekâ iyileştirmesi özgün görüntüde bulunmayan ayrıntılar üretebilir.
 
+## İndirme ve kurulum
+
+Platformunuza uygun en güncel kurucuyu [GitHub Releases](https://github.com/DttHiper/ResoGlide/releases/latest) sayfasından indirin:
+
+- **macOS (Apple Silicon):**
+  1. `ResoGlide-macOS-arm64.dmg` dosyasını indirip açın ve `ResoGlide.app` uygulamasını `Applications` (Uygulamalar) klasörüne sürükleyin.
+  2. ResoGlide ücretsiz dağıtıldığı ve Apple Developer notarization sertifikası içermediği için ilk açılışta macOS Gatekeeper *"ResoGlide hasarlı olduğu için açılamıyor"* uyarısı verebilir. Terminal'de aşağıdaki komutu bir kez çalıştırıp uygulamayı normal şekilde açabilirsiniz:
+     ```zsh
+     xattr -cr /Applications/ResoGlide.app
+     ```
+- **Windows (x64):**
+  1. `ResoGlide-Windows-x64-setup.exe` dosyasını indirip çalıştırın.
+  2. Windows SmartScreen uyarısı çıkarsa **Ek bilgi → Yine de çalıştır** seçeneğine tıklayın.
+- **Linux (x64):**
+  - Debian / Ubuntu: `sudo apt install ./ResoGlide-Linux-x64.deb`
+  - Fedora / RHEL: `sudo dnf install ./ResoGlide-Linux-x64.rpm`
+
 ## Hızlı başlangıç (geliştirme)
 
 **Rust 1.100.0**, **Node 26.13.1** ve [Tauri v2 ön koşulları](https://v2.tauri.app/start/prerequisites/) gerekir.
