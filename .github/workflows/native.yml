@@ -5,6 +5,10 @@ on:
       - '**'
     paths:
       - '.github/workflows/native.yml'
+      - '.github/workflows/release.yml'
+      - 'scripts/ci_scope.py'
+      - 'scripts/package_release.py'
+      - 'scripts/test_release.py'
       - 'assets/brand/**'
       - 'licenses/**'
       - 'scripts/license_audit.py'
@@ -26,6 +30,10 @@ on:
   pull_request:
     paths:
       - '.github/workflows/native.yml'
+      - '.github/workflows/release.yml'
+      - 'scripts/ci_scope.py'
+      - 'scripts/package_release.py'
+      - 'scripts/test_release.py'
       - 'assets/brand/**'
       - 'licenses/**'
       - 'scripts/license_audit.py'
@@ -48,7 +56,33 @@ on:
 permissions:
   contents: read
 jobs:
+  checks:
+    runs-on: ubuntu-latest
+    outputs:
+      native: ${{ steps.scope.outputs.native }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 -B scripts/ci_scope.py >> "$GITHUB_OUTPUT"
+      - if: steps.scope.outputs.release == 'true'
+        run: python3 -B scripts/test_release.py
+      - if: steps.scope.outputs.frontend == 'true' || steps.scope.outputs.build == 'true'
+        uses: actions/setup-node@v5
+        with:
+          node-version: 26.13.1
+      - if: steps.scope.outputs.build == 'true'
+        run: npm ci && npm run build
+      - if: steps.scope.outputs.frontend == 'true'
+        run: npm ci && npm run typecheck && npm run lint && npm test && npm run build
+
   desktop:
+    needs: checks
+    if: needs.checks.outputs.native == 'true'
     strategy:
       fail-fast: false
       matrix:
