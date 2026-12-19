@@ -4,6 +4,7 @@ import {
 	automatic,
 	enabled,
 	nextAction,
+	startupOffer,
 	progress,
 	type Snapshot,
 	updateMessage,
@@ -48,6 +49,25 @@ test("automatic checks require a supported idle app with checks enabled and no i
 		assert.equal(enabled(s), false);
 		assert.equal(automatic(s), false);
 		assert.equal(nextAction(s, false), undefined);
+	}
+});
+
+test("only the release found at launch can trigger the update dialog", () => {
+	const found: Snapshot = { ...release, auto_check: true, phase: "available" };
+	assert.deepEqual(startupOffer(found, "0.0.1"), release.available);
+	assert.equal(startupOffer(found, undefined), undefined);
+	assert.equal(startupOffer(found, "0.0.2"), undefined);
+	for (const state of [
+		{ auto_check: false },
+		{ available: null },
+		{ self_update_supported: false },
+		{ interrupted_install: { target_version: "0.0.1" } },
+		{ phase: "error" },
+		{ phase: "up_to_date" },
+		{ phase: "downloading" },
+		{ phase: "downloaded" },
+	] as const) {
+		assert.equal(startupOffer({ ...found, ...state }, "0.0.1"), undefined);
 	}
 });
 

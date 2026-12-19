@@ -266,6 +266,7 @@ export default function App() {
 			history ||
 			setup ||
 			managing ||
+			document.querySelector("dialog[open]") ||
 			running.current
 		) {
 			setHover(false);
@@ -633,7 +634,7 @@ export default function App() {
 					setup={openSetup}
 					gpu={gpu}
 					tr={tr}
-					busy={busy || managing || !!setup || queue.running}
+					busy={busy || managing || history || !!setup || queue.running}
 					queued={blocksUpdate(queue)}
 				/>
 			</header>

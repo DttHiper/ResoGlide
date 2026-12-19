@@ -270,7 +270,16 @@ def build_target(archive, out_dir, require_signature=False):
         print(f"Built {host} release artifacts in {out_dir}: {[a.name for a in artifacts]}")
 
 
-def build_manifest(meta_dir, tag, repo, output):
+def read_release_notes(path):
+    data = Path(path).read_bytes()
+    notes = data.decode("utf-8")
+    # Match the desktop updater's UTF-8 byte limit without truncating the release.
+    if len(data) > 32 * 1024 or not notes.strip():
+        raise ValueError("Release notes must be non-empty and at most 32 KiB")
+    return notes
+
+
+def build_manifest(meta_dir, tag, repo, output, notes_file):
     version = tag.lstrip("v")
     platforms = {}
     for meta_path in sorted(Path(meta_dir).glob("release-meta-*.json")):
@@ -296,7 +305,7 @@ def build_manifest(meta_dir, tag, repo, output):
             raise ValueError(f"Missing signed updater platform in manifest: {required}")
     manifest = {
         "version": version,
-        "notes": f"ResoGlide {tag} — See GitHub Release notes for details.",
+        "notes": read_release_notes(notes_file),
         "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "platforms": platforms,
     }
@@ -315,9 +324,10 @@ if __name__ == "__main__":
     m.add_argument("--meta-dir", type=Path, required=True)
     m.add_argument("--tag", required=True)
     m.add_argument("--repo", required=True)
+    m.add_argument("--notes-file", type=Path, required=True)
     m.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if args.command == "build":
         build_target(args.archive, args.out, args.require_signature)
     else:
-        build_manifest(args.meta_dir, args.tag, args.repo, args.out)
+        build_manifest(args.meta_dir, args.tag, args.repo, args.out, args.notes_file)

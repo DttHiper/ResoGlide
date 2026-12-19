@@ -2,6 +2,10 @@
 
 Official targets are **macOS Apple Silicon (arm64)**, **Windows x64**, and **Linux x64**.
 
+## v1.2.1
+
+- When a startup check finds an update, ResoGlide shows the installed version, the new version and the GitHub release notes before download.
+
 ## v1.2.0
 
 - MKV input, streaming video without a fixed input file size cap, and independent preview volume.

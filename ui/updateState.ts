@@ -57,6 +57,17 @@ export function nextAction(s: Snapshot, busy: boolean) {
 	}
 }
 
+export function startupOffer(s: Snapshot, version: string | undefined) {
+	if (
+		version &&
+		s.auto_check &&
+		!s.interrupted_install &&
+		s.available?.version === version &&
+		nextAction(s, false) === "download_update"
+	)
+		return s.available;
+}
+
 export function progress(s: Snapshot, tr: boolean) {
 	const total = s.total_bytes;
 	const received = s.downloaded_bytes;

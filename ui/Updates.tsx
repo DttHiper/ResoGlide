@@ -4,6 +4,7 @@ import { Settings, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { GpuStatus } from "./setupState";
 import { GpuChoice } from "./GpuRuntime";
+import { ReleaseNotes } from "./ReleaseNotes";
 import {
 	automatic,
 	busyMessage,
@@ -11,6 +12,7 @@ import {
 	nextAction,
 	progress,
 	type Snapshot,
+	startupOffer,
 	updateMessage,
 } from "./updateState";
 import "./updates.css";
@@ -20,6 +22,7 @@ type Command =
 
 function useUpdates(open: boolean) {
 	const [snapshot, setSnapshot] = useState<Snapshot>();
+	const [startupVersion, setStartupVersion] = useState<string>();
 	const [pending, setPending] = useState<Command>();
 	const [cancelling, setCancelling] = useState(false);
 	const [error, setError] = useState("");
@@ -64,6 +67,8 @@ function useUpdates(open: boolean) {
 			return;
 		}
 		if (active.current) return;
+		// A manual action supersedes any notice deferred while the workspace was busy.
+		setStartupVersion(undefined);
 		active.current = command;
 		generation.current++;
 		setPending(command);
@@ -77,7 +82,9 @@ function useUpdates(open: boolean) {
 						: command === "check_for_updates"
 							? {}
 							: { version: s.available?.version };
-				setSnapshot(await invoke<Snapshot>(command, args));
+				const result = await invoke<Snapshot>(command, args);
+				setSnapshot(result);
+				return result;
 			}
 		} catch (e) {
 			setError(String(e));
@@ -101,10 +108,13 @@ function useUpdates(open: boolean) {
 		});
 		void subscription.catch(console.error);
 		void invoke<Snapshot>("update_status")
-			.then((s) => {
+			.then(async (s) => {
 				if (!alive || generation.current !== 0) return;
 				setSnapshot(s);
-				if (automatic(s)) void run("check_for_updates", s);
+				if (!automatic(s)) return;
+				const result = await run("check_for_updates", s);
+				if (alive && result?.phase === "available")
+					setStartupVersion(result.available?.version);
 			})
 			.catch((e) => {
 				if (alive) setError(String(e));
@@ -138,6 +148,8 @@ function useUpdates(open: boolean) {
 	}, [open, refresh, pending, phase]);
 	return {
 		snapshot,
+		startupVersion,
+		dismissStartup: () => setStartupVersion(undefined),
 		pending,
 		cancelling,
 		error,
@@ -170,9 +182,12 @@ export function Updates({
 	const [open, setOpen] = useState(false);
 	const trigger = useRef<HTMLButtonElement>(null);
 	const panel = useRef<HTMLElement>(null);
+	const dialog = useRef<HTMLDialogElement>(null);
 	const [confirm, setConfirm] = useState("");
 	const {
 		snapshot: s,
+		startupVersion,
+		dismissStartup,
 		pending,
 		cancelling,
 		error,
@@ -193,7 +208,13 @@ export function Updates({
 	const disabled = s && !enabled(s);
 	const restart = s?.phase === "restart_required";
 	const windows = s?.target === "windows-x86_64";
-	const note = available?.notes?.trim();
+	const note = available?.notes?.trim() ? available.notes : null;
+	const offer = s && startupOffer(s, startupVersion);
+	useEffect(() => {
+		if (!offer || busy || pending) return;
+		if (open) setOpen(false);
+		else dialog.current?.showModal();
+	}, [offer, busy, pending, open]);
 	const close = useCallback(() => {
 		setOpen(false);
 		trigger.current?.focus();
@@ -248,6 +269,10 @@ export function Updates({
 			error: updateMessage(s.last_error ?? "", tr),
 		}[s.phase];
 	const check = t("Check for updates", "Güncellemeleri denetle");
+	const download = t("Download update", "Güncellemeyi indir");
+	const notNow = t("Not now", "Şimdi değil");
+	const releaseNotes = t("Release notes", "Sürüm notları");
+	const currentVersion = t("Current version", "Mevcut sürüm");
 	const label = restart
 		? t("Restart ResoGlide", "ResoGlide’ı yeniden başlat")
 		: windows
@@ -273,6 +298,7 @@ export function Updates({
 				id="updates"
 				className="updates"
 				ref={panel}
+				tabIndex={-1}
 				hidden={!open}
 				aria-labelledby="updates-title"
 			>
@@ -324,7 +350,7 @@ export function Updates({
 				{s && (
 					<>
 						<div className="update-line">
-							<span>{t("Current version", "Mevcut sürüm")}</span>
+							<span>{currentVersion}</span>
 							<b>ResoGlide {s.current_version}</b>
 						</div>
 						<div className="update-line update-date">
@@ -390,7 +416,7 @@ export function Updates({
 				</div>
 				{s && !disabled && note && s.phase !== "error" && (
 					<details key={available?.version}>
-						<summary>{t("Release notes", "Sürüm notları")}</summary>
+						<summary>{releaseNotes}</summary>
 						<p dir="auto">{note}</p>
 					</details>
 				)}
@@ -429,7 +455,7 @@ export function Updates({
 						<>
 							{confirming && (
 								<button type="button" onClick={() => setConfirm("")}>
-									{t("Not now", "Şimdi değil")}
+									{notNow}
 								</button>
 							)}
 							<button
@@ -468,7 +494,7 @@ export function Updates({
 							onClick={() => action && void run(action, s)}
 						>
 							{action === "download_update"
-								? t("Download update", "Güncellemeyi indir")
+								? download
 								: s.phase === "error"
 									? t("Check again", "Tekrar denetle")
 									: check}
@@ -476,6 +502,64 @@ export function Updates({
 					)}
 				</div>
 			</section>
+			{offer && s && (
+				<dialog
+					className="library update-dialog"
+					ref={dialog}
+					aria-labelledby="update-title"
+					aria-describedby="update-current"
+					onClose={(event) => {
+						dismissStartup();
+						if (event.currentTarget.returnValue !== "download") return;
+						setOpen(true);
+						void run("download_update", s);
+						requestAnimationFrame(() => panel.current?.focus());
+					}}
+				>
+					<div className="library-title">
+						<div>
+							<h1 id="update-title">
+								{tr
+									? `ResoGlide ${offer.version} çıktı`
+									: `ResoGlide ${offer.version} is available`}
+							</h1>
+							<p id="update-current">
+								{currentVersion} · {s.current_version}
+							</p>
+						</div>
+						<button
+							type="button"
+							className="push"
+							aria-label={t("Close", "Kapat")}
+							onClick={() => dialog.current?.close()}
+						>
+							<X aria-hidden="true" />
+						</button>
+					</div>
+					<section
+						className="library-list"
+						aria-label={releaseNotes}
+						// biome-ignore lint/a11y/noNoninteractiveTabindex: Long release notes need keyboard scrolling in the desktop webview.
+						tabIndex={0}
+						dir="auto"
+					>
+						{note ? (
+							<ReleaseNotes text={note} />
+						) : (
+							t(
+								"No release notes were provided.",
+								"Bu sürüm için not paylaşılmadı.",
+							)
+						)}
+					</section>
+					<form method="dialog" className="model-credit update-actions">
+						<button type="submit">{notNow}</button>
+						<button type="submit" className="action" value="download">
+							{download}
+						</button>
+					</form>
+				</dialog>
+			)}
 		</>
 	);
 }

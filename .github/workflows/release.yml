@@ -9,7 +9,7 @@ on:
       tag:
         description: Existing release tag (select the same tag as the workflow ref)
         required: true
-        default: v1.2.0
+        default: v1.2.1
 
 permissions:
   contents: read
@@ -104,28 +104,18 @@ jobs:
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
 
-          python3 -B scripts/package_release.py manifest \
-            --meta-dir release-assets \
-            --tag "$TAG" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --out release-assets/latest.json
-
           cat > release-notes.md <<'EOF'
-          ## Video and settings
+          ## Update notifications
 
-          - Open MKV videos, including 8-bit SDR HEVC, and export to MP4, MOV or WebM. The fixed video input size limit is gone. Duration, frame count, resolution and disk checks still apply.
-          - Adjust preview volume from 0% to 100% without changing the exported audio. Choose System, Light or Dark under **Settings → Theme**.
-          - Check which processor ran inference in the status bar. Video decoding and encoding are listed separately. Windows includes DirectML. On Windows and Linux, open **Settings → NVIDIA CUDA** to install the verified optional runtime. CUDA 12 and cuDNN 9 are required. Restart after switching.
-          - New macOS and Windows installations check for updates at launch. You can turn this off in Settings. Your previous choice is preserved. Download and installation require confirmation.
-          - The Windows and Linux setup links now open [FFmpeg Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases). Install matching versions of FFmpeg and ffprobe (6.0 or later) for video processing.
+          - Starting with **ResoGlide 1.2.1**, a startup check on macOS and Windows shows your installed version, the new version and the release notes when a newer version is available.
+          - Choose **Download update** or **Not now**. You can download later in **Settings**. Installation still requires your confirmation.
+          - If you are using 1.2.0, open **Settings → App updates** to get this version. Your automatic check preference stays the same.
 
-          ## Video ve ayarlar
+          ## Güncelleme bildirimleri
 
-          - 8 bit SDR HEVC dahil MKV videolarını açıp MP4, MOV veya WebM olarak kaydedebilirsiniz. Video girdilerinde sabit dosya boyutu sınırı kaldırıldı. Süre, kare sayısı, çözünürlük ve disk alanı kontrolleri devam ediyor.
-          - Önizleme sesini %0 ile %100 arasında ayarlayabilirsiniz. Kaydedilen videonun sesi değişmez. **Ayarlar → Tema** bölümünden Sistem, Açık veya Koyu seçeneğini belirleyebilirsiniz.
-          - Durum çubuğu yapay zekâ işlemini hangi işlemcinin yürüttüğünü gösterir. Video çözücüsü ve kodlayıcısı ayrı listelenir. Windows’ta DirectML hazır gelir. Windows ve Linux’ta **Ayarlar → NVIDIA CUDA** üzerinden doğrulanmış ek çalışma zamanını kurabilirsiniz. CUDA 12 ve cuDNN 9 gerekir. Değişiklikten sonra uygulamayı yeniden açın.
-          - Yeni macOS ve Windows kurulumlarında açılışta güncelleme denetimi açıktır. Ayarlar’dan kapatabilirsiniz. Önceki seçiminiz korunur. İndirme ve kurulum için onayınız gerekir.
-          - Windows ve Linux kurulum bağlantıları artık [FFmpeg Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases) sayfasını açıyor. Video işlemek için FFmpeg ve ffprobe araçlarının aynı sürümünü (6.0 veya üzeri) kurun.
+          - **ResoGlide 1.2.1** ve sonrasında macOS ve Windows’ta açılış denetimi yeni bir sürüm bulduğunda mevcut sürümünüzü, yeni sürümü ve sürüm notlarını bir pencerede görürsünüz.
+          - **Güncellemeyi indir** ile indirmeyi başlatabilir veya **Şimdi değil** ile erteleyebilirsiniz. Güncellemeyi daha sonra **Ayarlar** üzerinden indirebilirsiniz. Kurulum için ayrıca onayınız gerekir.
+          - 1.2.0 kullanıyorsanız bu sürüme geçmek için **Ayarlar → Uygulama güncellemeleri** bölümünü açın. Otomatik denetim tercihiniz korunur.
 
           ## Downloads · İndirme
 
@@ -136,7 +126,7 @@ jobs:
           | Debian / Ubuntu x64 | `ResoGlide-Linux-x64.deb` |
           | Fedora / RHEL x64 | `ResoGlide-Linux-x64.rpm` |
 
-          [Installation and GPU setup](https://github.com/DttHiper/ResoGlide/blob/v1.2.0/README.md) · [Kurulum ve GPU ayarları](https://github.com/DttHiper/ResoGlide/blob/v1.2.0/README.tr.md)
+          [Installation and GPU setup](https://github.com/DttHiper/ResoGlide/blob/v1.2.1/README.md) · [Kurulum ve GPU ayarları](https://github.com/DttHiper/ResoGlide/blob/v1.2.1/README.tr.md)
 
           ### SHA-256
 
@@ -144,6 +134,13 @@ jobs:
           EOF
           (cd release-assets && sha256sum ResoGlide-*.{dmg,exe,deb,rpm}) >> release-notes.md
           echo '```' >> release-notes.md
+
+          python3 -B scripts/package_release.py manifest \
+            --meta-dir release-assets \
+            --tag "$TAG" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --notes-file release-notes.md \
+            --out release-assets/latest.json
 
       - name: Publish GitHub Release
         env:

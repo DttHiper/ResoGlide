@@ -118,6 +118,72 @@ aside .gpu-choice {
 .update-actions .action {
 	border-color: transparent;
 }
+.update-dialog {
+	overflow-wrap: anywhere;
+}
+.update-dialog::backdrop {
+	overflow: hidden;
+	overscroll-behavior: contain;
+}
+.update-dialog h1 {
+	margin: 0 0 4px;
+	font-size: 20px;
+	letter-spacing: normal;
+}
+.update-dialog .library-list {
+	padding-block: 20px;
+	user-select: text;
+	line-height: 1.5;
+	outline-offset: -4px;
+}
+.update-dialog .library-list > * {
+	margin: 0;
+}
+.update-dialog .library-list > * + * {
+	margin-top: 12px;
+}
+.update-dialog .library-list h2 {
+	display: block;
+	padding: 0;
+}
+.update-dialog .library-list h2:not(:first-child) {
+	margin-top: 24px;
+}
+.update-dialog ul {
+	padding-inline-start: 20px;
+}
+.update-dialog li + li {
+	margin-top: 8px;
+}
+.update-dialog li::marker {
+	color: var(--sub);
+}
+.update-dialog .library-list p,
+.update-dialog pre {
+	white-space: pre-wrap;
+}
+.update-dialog code,
+.update-dialog pre {
+	font-size: 13px;
+}
+.update-dialog table {
+	width: 100%;
+	border-collapse: collapse;
+	text-align: start;
+}
+.update-dialog :is(td, th) {
+	text-align: start;
+	padding: 8px;
+	border: 1px solid var(--line);
+}
+.update-dialog th,
+.update-dialog pre {
+	background: var(--bg);
+}
+.update-dialog pre {
+	padding: 12px;
+	border-radius: 8px;
+}
 @media (max-width: 640px) {
 	header > button {
 		padding: 0 6px;

@@ -118,9 +118,13 @@ class ReleaseTests(unittest.TestCase):
                 },
             }))
             out = root / "latest.json"
-            package.build_manifest(root, "v1.1.0", "DttHiper/ResoGlide", out)
+            notes = root / "release-notes.md"
+            body = "## What's new\r\n\r\n- **Önizleme** ve ayarlar\r\n\r\n```text\r\nSHA-256\r\n```\r\n"
+            notes.write_bytes(body.encode("utf-8"))
+            package.build_manifest(root, "v1.1.0", "DttHiper/ResoGlide", out, notes)
             manifest = json.loads(out.read_text(encoding="utf-8"))
             self.assertEqual(manifest["version"], "1.1.0")
+            self.assertEqual(manifest["notes"], body)
             self.assertEqual(
                 manifest["platforms"]["darwin-aarch64"]["url"],
                 "https://github.com/DttHiper/ResoGlide/releases/download/v1.1.0/ResoGlide.app.tar.gz",
@@ -131,7 +135,18 @@ class ReleaseTests(unittest.TestCase):
             )
             win.write_bytes(b"bad")
             with self.assertRaisesRegex(ValueError, "Updater file mismatch"):
-                package.build_manifest(root, "v1.1.0", "DttHiper/ResoGlide", out)
+                package.build_manifest(root, "v1.1.0", "DttHiper/ResoGlide", out, notes)
+
+    def test_updater_notes_must_fit_the_client_utf8_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            notes = Path(tmp) / "release-notes.md"
+            limit = "ş" * (16 * 1024)
+            notes.write_bytes(limit.encode("utf-8"))
+            self.assertEqual(package.read_release_notes(notes), limit)
+            for body in (" \n", limit + "x"):
+                notes.write_bytes(body.encode("utf-8"))
+                with self.assertRaisesRegex(ValueError, "Release notes"):
+                    package.read_release_notes(notes)
 
     def test_release_workflow(self):
         flow = (package.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
