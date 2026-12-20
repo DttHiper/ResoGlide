@@ -66,6 +66,21 @@ def checks(base):
     return selected
 
 
+def push_checks(env):
+    # Full-history checkout includes tags from the same atomic push. The tag
+    # workflow owns the complete matrix only for this exact release commit.
+    if env.get("GITHUB_EVENT_NAME") == "push" and env.get("GITHUB_REF") == "refs/heads/main":
+        version = json.loads(Path("package.json").read_text(encoding="utf-8"))["version"]
+        if re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", version):
+            tag = subprocess.run(
+                ["git", "rev-parse", "--verify", "--quiet", f"refs/tags/v{version}^{{commit}}"],
+                capture_output=True, text=True,
+            )
+            if tag.returncode == 0 and tag.stdout.strip() == env.get("GITHUB_SHA"):
+                return {"delegated"}
+    return checks(env.get("BASE", ""))
+
+
 if __name__ == "__main__":
-    for check in sorted(checks(os.environ.get("BASE", ""))):
+    for check in sorted(push_checks(os.environ)):
         print(f"{check}=true")

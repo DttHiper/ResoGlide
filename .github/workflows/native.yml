@@ -53,6 +53,14 @@ on:
       - '.cargo/**'
       - 'rust-toolchain*'
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      release:
+        type: boolean
+        required: true
+    outputs:
+      desktop_result:
+        value: ${{ jobs.desktop.result }}
 permissions:
   contents: read
 jobs:
@@ -66,9 +74,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - id: scope
+        if: ${{ !inputs.release }}
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: python3 -B scripts/ci_scope.py >> "$GITHUB_OUTPUT"
+      - if: steps.scope.outputs.delegated == 'true'
+        run: echo 'The matching release tag runs the full test matrix.' >> "$GITHUB_STEP_SUMMARY"
       - if: steps.scope.outputs.release == 'true'
         run: python3 -B scripts/test_release.py
       - if: steps.scope.outputs.frontend == 'true' || steps.scope.outputs.build == 'true'
@@ -82,7 +93,7 @@ jobs:
 
   desktop:
     needs: checks
-    if: needs.checks.outputs.native == 'true'
+    if: inputs.release || needs.checks.outputs.native == 'true'
     strategy:
       fail-fast: false
       matrix:

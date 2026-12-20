@@ -15,6 +15,12 @@ permissions:
   contents: read
 
 jobs:
+  tests:
+    if: github.ref_type == 'tag' && (github.event_name == 'push' || inputs.tag == github.ref_name)
+    uses: ./.github/workflows/native.yml
+    with:
+      release: true
+
   build:
     if: github.ref_type == 'tag' && (github.event_name == 'push' || inputs.tag == github.ref_name)
     strategy:
@@ -84,7 +90,8 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: build
+    needs: [tests, build]
+    if: needs.tests.result == 'success' && needs.tests.outputs.desktop_result == 'success' && needs.build.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write

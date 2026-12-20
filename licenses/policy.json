@@ -9,7 +9,7 @@
     "src/models.rs": "574d7b368bec2c0e8783ce530919fa825ce0f97e4fcd2ac068b9ef9fe0112466",
     "licenses/WebView2-LICENSE.txt": "0af8f1b807512aae39c2ac1aa4d0cae65cabecb6fd554b8439a5162a0d6eca55",
     "licenses/WebView2-NOTICE.txt": "106423785c5b7eba0a8e61d1837f2132e9c828e20ad530f565d981c1df60dd90",
-    ".github/workflows/native.yml": "bde1f01dec6441297f0ac821749d8c7dca643dcbb6b69ab6f154078141ae82e0",
+    ".github/workflows/native.yml": "61b0ee74cbb148ac678ba1c21fa62f7800f0277fe99509eb9fa8b6a749c8c26e",
     "licenses/objc2-LICENSE.md": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
     "licenses/upstream.json": "7b487e0569494eca63c4d433a221604ecff601a857d2e3bb52c2e59a544b2694",
     "scripts/check-linux.sh": "66ed247deda499097c1c53022c38f9fe85b772c53ece327540ebfd762bc08997",

@@ -9,7 +9,7 @@ ResoGlide shares one Rust core library (`src/`) between its CLI (`resoglide-core
 - `ui/` — React + TypeScript workspace, split-slider comparison, batch queue, history, model manager, dependency setup, and update controls.
 - `tests/` — Rust integration, media, sync, and crash-recovery tests.
 - `licenses/` & `scripts/` — automated SPDX license auditing (`licenses/policy.json`, `scripts/license_audit.py`), payload staging (`scripts/prepare_payload.py`), and native release packaging/verification (`scripts/package_release.py`).
-- `.github/workflows/` — native CI matrix (`native.yml`) and automated cross-platform GitHub Releases (`release.yml`).
+- `.github/workflows/` — native CI matrix (`native.yml`) and automated cross-platform GitHub Releases (`release.yml`). Push the release commit and matching version tag atomically. The tag runs the full native test matrix alongside packaging, and the matching main push defers to it. Publication requires both jobs and the desktop matrix to succeed, including for manual tag runs.
 
 ## Core pipelines
 

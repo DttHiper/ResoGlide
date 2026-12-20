@@ -148,6 +148,25 @@ class ReleaseTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Release notes"):
                     package.read_release_notes(notes)
 
+    def test_parallel_release_requires_successful_native_matrix(self):
+        workflows = package.ROOT / ".github/workflows"
+        native = (workflows / "native.yml").read_text(encoding="utf-8")
+        release = (workflows / "release.yml").read_text(encoding="utf-8")
+        tests, rest = release.split("\n  tests:\n", 1)[1].split("\n  build:\n", 1)
+        build, publish = rest.split("\n  publish:\n", 1)
+        self.assertNotIn("needs:", tests + build)
+        self.assertIn("uses: ./.github/workflows/native.yml", tests)
+        self.assertIn("release: true", tests)
+        self.assertNotIn("secrets:", tests)
+        self.assertIn("if: inputs.release || needs.checks.outputs.native == 'true'", native)
+        self.assertIn("value: ${{ jobs.desktop.result }}", native)
+        self.assertIn("needs: [tests, build]", publish)
+        self.assertIn("if: needs.tests.result == 'success' && "
+                      "needs.tests.outputs.desktop_result == 'success' && "
+                      "needs.build.result == 'success'\n", publish)
+        self.assertNotIn("contents: write", tests + build)
+        self.assertIn("contents: write", publish)
+
     def test_release_workflow(self):
         flow = (package.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         self.assertIn("tags:\n      - 'v*'", flow)
