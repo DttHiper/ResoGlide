@@ -961,7 +961,7 @@ impl FfmpegFrameDecoder {
         expected_last_pts: i64,
         expected_time_base: Rational,
         expected_boundary_sha256: Option<&str>,
-    ) -> Result<(), VideoError> {
+    ) -> Result<VideoFrame, VideoError> {
         let verify = |decoder: &mut Self| {
             decoder.verify_boundary(
                 expected_last_frame_index,
@@ -991,7 +991,7 @@ impl FfmpegFrameDecoder {
         expected_last_pts: i64,
         expected_time_base: Rational,
         expected_boundary_sha256: Option<&str>,
-    ) -> Result<(), VideoError> {
+    ) -> Result<VideoFrame, VideoError> {
         let max_skips = expected_last_frame_index.saturating_add(2);
         for _ in 0..max_skips {
             let Some(frame) = self.next_frame()? else {
@@ -1032,7 +1032,7 @@ impl FfmpegFrameDecoder {
                     )));
                 }
             }
-            return Ok(());
+            return Ok(frame);
         }
         Err(VideoError::RecoveryIncompatible(format!(
             "Exceeded maximum skip count while locating boundary frame {expected_last_frame_index}"

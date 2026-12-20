@@ -120,30 +120,7 @@ export function VideoOptions({
 								/>
 							</label>
 						)}
-						<label>
-							{t("Method", "Yöntem")}
-							<select
-								value={p.rife && rifeReady ? "rife" : "cpu"}
-								onChange={(e) =>
-									change({
-										...p,
-										rife: e.target.value === "rife",
-									})
-								}
-							>
-								<option value="rife" disabled={!rifeReady}>
-									{rifeReady
-										? t("AI · RIFE v4.25 Lite", "Yapay zekâ · RIFE v4.25 Lite")
-										: t(
-												"AI · RIFE v4.25 Lite (not installed)",
-												"Yapay zekâ · RIFE v4.25 Lite (kurulu değil)",
-											)}
-								</option>
-								<option value="cpu">
-									{t("Classic · CPU motion", "Klasik · CPU hareket")}
-								</option>
-							</select>
-						</label>
+						<small>RIFE v4.25 Lite</small>
 						{!rifeReady && (
 							<button
 								type="button"
@@ -153,17 +130,6 @@ export function VideoOptions({
 								{t("Install RIFE model", "RIFE modelini kur")}
 							</button>
 						)}
-						<small>
-							{p.rife && rifeReady
-								? t(
-										"Optical-flow AI frame generation with CPU fallback",
-										"Optik akış tabanlı yapay zekâ ara kare üretimi",
-									)
-								: t(
-										"Conventional CPU motion compensation",
-										"Klasik hareket dengeleme · CPU",
-									)}
-						</small>
 					</>
 				)}
 			</div>

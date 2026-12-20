@@ -1,4 +1,4 @@
-//! Only these pinned, single-file FP32 exports may enter an inference session.
+//! Only these pinned FP32 models may enter an inference session.
 use crate::{Result, checkpoint, inference::ModelError, media::bounded};
 use sha2::{Digest, Sha256};
 use std::{
@@ -10,12 +10,14 @@ use std::{
 pub enum ModelKind {
     Upscale,
     Interpolation,
+    Video,
 }
 
 impl ModelKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Upscale => "upscale",
+            Self::Video => "video",
             Self::Interpolation => "interpolation",
         }
     }
@@ -32,7 +34,7 @@ pub struct Model {
     pub file: &'static str,
 }
 
-pub static CATALOG: [Model; 4] = [
+pub static CATALOG: [Model; 5] = [
     Model {
         id: "anime",
         name: "x4plus Anime 6B",
@@ -73,6 +75,16 @@ pub static CATALOG: [Model; 4] = [
         url: "https://huggingface.co/latentdivergence/fixflix-rife-lite/resolve/ea4e238721ace1f4fd05f120989967a4fa1438e7/rife_v4.25_lite.onnx",
         file: "rife_v4.25_lite.onnx",
     },
+    Model {
+        id: "realbasicvsr",
+        name: "RealBasicVSR",
+        kind: ModelKind::Video,
+        scale: 4,
+        bytes: 148_239_017,
+        hash: "52f77c2c835aaa3fe675b3959b2f85010a6c6f63f77f7e279394646e55a4e376",
+        url: "https://download.openmmlab.com/mmediting/restorers/real_basicvsr/realbasicvsr_c64b20_1x30x8_lr5e-5_150k_reds_20211104-52f77c2c.pth",
+        file: "realbasicvsr-52f77c2c.pth",
+    },
 ];
 
 pub fn find(id: &str) -> Option<&'static Model> {
@@ -99,6 +111,11 @@ pub fn load(path: &Path, expected: Option<&Model>) -> Result<Verified> {
                 && expected.is_none_or(|requested| m.id == requested.id)
         })
         .ok_or_else(|| ModelError("Model SHA-256 mismatch".into()))?;
+    let bytes = if spec.kind == ModelKind::Video {
+        crate::realbasicvsr::assemble(&bytes)?
+    } else {
+        bytes
+    };
     Ok(Verified { bytes, spec })
 }
 

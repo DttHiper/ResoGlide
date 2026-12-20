@@ -33,8 +33,8 @@
 
 - **Hesap gerekmez.** ResoGlide telemetri verisi toplamaz, dosyalarınızı buluta göndermez ve model, GPU çalışma zamanı veya güncelleme indirmeden önce onayınızı ister.
 - **Durağan görseller ve animasyonlar** — PNG, JPEG, 24 bit BMP, GIF ve WebP (durağan veya hareketli) dosyalarını işleyebilirsiniz. Kaydırıcıyla önceki ve sonraki hâllerini karşılaştırabilir veya en fazla 100 dosyayı sıraya alabilirsiniz. İşlem sırası ve geçmişi bilgisayarınızda saklanır.
-- **Video çalışma alanı** — MP4, MOV, WebM ve MKV videolarını 2× veya 4× büyütebilir, **RIFE v4.25 Lite** ile ara kare üreterek kare hızını 120 FPS’ye kadar çıkarabilirsiniz (CFR ve VFR). Gerekirse CPU üzerinde hareket telafisi kullanılır. Ses korunur ve beklenmedik kesintilerden sonra kayıpsız kontrol noktalarından devam edebilirsiniz. VideoToolbox, NVDEC/NVENC, QSV, AMF ve VA-API desteği donanımınıza bağlıdır.
-- **Yapay zekâ modelleri** — Çözünürlüğü artırmak için üç FP32 Real-ESRGAN ONNX modeli (`x4plus Anime 6B`, `x2plus`, `x4plus`), videolarda ara kare üretmek için **RIFE v4.25 Lite** (`rife_v4.25_lite.onnx`) kullanılır.
+- **Video çalışma alanı** — MP4, MOV, WebM ve MKV videolarını 2× veya 4× büyütebilir, **RIFE v4.25 Lite** ile ara kare üreterek kare hızını 120 FPS’ye kadar çıkarabilirsiniz (CFR ve VFR). Videoları yalnızca **RealBasicVSR** büyütür. Donanım hızlandırma çalışmazsa aynı modeller CPU üzerinde çalışabilir. Ses korunur ve beklenmedik kesintilerden sonra kayıpsız kontrol noktalarından devam edebilirsiniz. VideoToolbox, NVDEC/NVENC, QSV, AMF ve VA-API desteği donanımınıza bağlıdır.
+- **Yapay zekâ modelleri** — Görselleri ve animasyonları büyütmek için üç FP32 Real-ESRGAN ONNX modeli (`x4plus Anime 6B`, `x2plus`, `x4plus`), videolarda ara kare üretmek için **RIFE v4.25 Lite** (`rife_v4.25_lite.onnx`) kullanılır.
 - **Donanım hızlandırma** — **Otomatik**, **GPU + CPU** ve **Yalnızca CPU** modları arasında seçim yapabilirsiniz. ResoGlide, sisteminize bağlı olarak Core ML, TensorRT/CUDA, DirectML, MIGraphX veya OpenVINO kullanabilir.
 
 > **Desteklenen platformlar:** macOS Apple Silicon (arm64), Windows x64 ve Linux x64. Intel Mac desteklenmez.
@@ -62,7 +62,8 @@ macOS sürümü henüz Apple’ın güvenlik denetiminden (notarization) geçmed
 
 ### Modeller ve video araçları
 
-- **Modeller** — **Modelleri yönet** ekranından çözünürlüğü artırmak için bir Real-ESRGAN modeli, ara kare üretmek için **RIFE v4.25 Lite** modelini indirin. Elinizdeki modelleri çevrimdışı olarak da içe aktarabilirsiniz. ResoGlide her modelin dosya boyutunu ve SHA-256 değerini doğrular. Modeller kurulum paketine dahil değildir.
+- **Modeller** — **Modelleri yönet** ekranından görseller için Real-ESRGAN, video büyütme için **RealBasicVSR**, ara kare üretimi için **RIFE v4.25 Lite** indirin. Videoda iki işlemi birlikte yapmak için iki video modeli de gerekir. Elinizdeki modelleri çevrimdışı olarak da içe aktarabilirsiniz. ResoGlide her modelin dosya boyutunu ve SHA-256 değerini doğrular. Modeller kurulum paketine dahil değildir.
+- **Video büyütme** — Çevrimdışı içe aktarmak için adı `52f77c2c.pth` ile biten [OpenMMLab REDS 150k dosyasını](https://github.com/open-mmlab/mmagic/tree/main/configs/real_basicvsr) kullanın. ResoGlide birbirini izleyen üç kareyi birlikte işler. 2× için 4× çıktıyı yeniden boyutlandırır. Uzun videolar CPU’da yavaş işlenebilir. Real-ESRGAN veya klasik hareket telafisi kullanan eski işleri yeniden başlatın.
 - **Video işleme** — `ffmpeg` ve `ffprobe` araçlarının aynı sürümünü (6.0 veya üzeri) kurun. Windows veya Linux için [FFmpeg Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases) sayfasından sürüm numaralı bir `win64` veya `linux64` arşivi seçin. Apple Silicon’da [Homebrew](https://formulae.brew.sh/formula/ffmpeg) kullanın. **Ayarlar → Bağımlılık kurulumu** ekranından kurulumu denetleyebilir veya `ffmpeg` dosyasını elle seçebilirsiniz. `--enable-nonfree` seçeneğiyle derlenen sürümler desteklenmez. Görselleri ve animasyonları FFmpeg olmadan da işleyebilirsiniz.
 
 ### GPU ile donanım hızlandırma

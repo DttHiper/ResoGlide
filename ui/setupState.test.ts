@@ -40,7 +40,7 @@ test("legacy Pixelora onboarding flag migrates safely to ResoGlide", () => {
 	assert.equal(data.get("resoglide.setup.v1"), "done");
 	assert.equal(data.get("pixelora.setup.v1"), "done");
 });
-test("image AI and CPU interpolation are independent", () => {
+test("photo, video upscaling and RIFE readiness are independent", () => {
 	for (const status of [
 		"ffmpeg:missing",
 		"ffmpeg:version",
@@ -51,20 +51,26 @@ test("image AI and CPU interpolation are independent", () => {
 		"ffmpeg:invalid",
 		"ffmpeg:storage",
 	]) {
-		assert.deepEqual(availability(true, true, status), {
+		assert.deepEqual(availability(true, true, status, true, true), {
 			images: true,
+			tools: false,
 			motion: false,
 			aiVideo: false,
 		});
 		assert.notEqual(toolError(status, true), toolError(status, false));
 	}
-	assert.deepEqual(availability(false, true, "9.1"), {
+	assert.deepEqual(availability(false, true, "9.1", true, true), {
 		images: false,
-		motion: true,
+		tools: true,
+		motion: false,
 		aiVideo: false,
 	});
-	assert.equal(availability(true, false, "9.1").aiVideo, false);
-	assert.equal(availability(true, true, "9.1").aiVideo, true);
+	assert.equal(availability(true, true, "9.1", false, true).aiVideo, false);
+	assert.equal(availability(true, false, "9.1", true, false).aiVideo, true);
+});
+test("FPS only requires RIFE, tools and runtime", () => {
+	assert.equal(availability(true, false, "9.1", false, true).motion, true);
+	assert.equal(availability(true, true, "9.1", true, false).motion, false);
 });
 test("runtime labels separate the platform default from an optional selection", () => {
 	assert.equal(gpuName("default", true), "DirectML");

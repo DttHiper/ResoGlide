@@ -89,9 +89,11 @@ fn build_rife_session(
             .with_model_format(ort::ep::coreml::ModelFormat::MLProgram)
             .with_compute_units(ort::ep::coreml::ComputeUnits::All)
             .with_static_input_shapes(true);
-        if let Some(cache_dir) = crate::still::coreml_cache_dir()
-            && std::fs::create_dir_all(&cache_dir).is_ok()
-            && let Some(cache_str) = cache_dir.to_str()
+        // ORT's default key ignores dimension overrides. A compiled RIFE
+        // session for another resolution would fail on the first motion pair.
+        if let Some(cache_dir) = crate::still::coreml_cache_dir().and_then(|dir| {
+            inference::prepare_model_cache(&dir.join(format!("rife-v425-{pad_w}x{pad_h}")), true)
+        }) && let Some(cache_str) = cache_dir.to_str()
         {
             ep = ep.with_model_cache_dir(cache_str);
         }
@@ -117,7 +119,7 @@ fn build_rife_session(
     )
 }
 
-fn is_scene_cut_or_identical(a: &[u8], b: &[u8]) -> bool {
+pub(super) fn is_scene_cut_or_identical(a: &[u8], b: &[u8]) -> bool {
     if a == b {
         return true;
     }

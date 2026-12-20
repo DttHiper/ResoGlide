@@ -6,6 +6,7 @@ pub mod inference;
 pub mod media;
 pub mod models;
 pub mod provider;
+mod realbasicvsr;
 pub mod resolution;
 pub mod runtime_probe;
 pub mod still;

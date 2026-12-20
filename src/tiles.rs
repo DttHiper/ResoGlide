@@ -172,7 +172,7 @@ pub(crate) fn process_rgb_into(
     denoise: crate::Denoise,
     scratch: &mut TileScratch,
     out_rgb: &mut Vec<u8>,
-    mut infer: impl FnMut(&Image, u32, u32, &mut InferenceScratch) -> Result<(u32, u32)>,
+    mut infer: impl FnMut(&Image, (u32, u32), u32, u32, &mut InferenceScratch) -> Result<(u32, u32)>,
 ) -> Result<(u32, u32)> {
     if scale > native_scale {
         return Err("This model only supports 2×".into());
@@ -266,7 +266,7 @@ pub(crate) fn process_rgb_into(
                     h: th,
                     rgb: std::mem::take(&mut tile_buf),
                 };
-                let inferred = infer(&tile, n, total, &mut scratch.inference);
+                let inferred = infer(&tile, (left, top), n, total, &mut scratch.inference);
                 tile_buf = tile.rgb;
                 let (rw, rh) = inferred?;
 
@@ -358,7 +358,7 @@ pub fn process(
         effective_denoise,
         &mut scratch,
         &mut out_rgb,
-        |tile, n, total, inf_scratch| {
+        |tile, _, n, total, inf_scratch| {
             let result = infer(tile, n, total)?;
             let dims = (result.w, result.h);
             inf_scratch.output_rgb = result.rgb;

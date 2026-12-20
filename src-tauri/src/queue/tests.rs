@@ -21,6 +21,14 @@ fn photo_models(dir: &Path) {
         .unwrap();
     }
 }
+#[test]
+fn batch_rejects_video_models() {
+    for id in ["realbasicvsr", "rife"] {
+        assert!(settings(id, 2).batch_spec().is_err());
+    }
+    assert!(settings("x2plus", 2).batch_spec().is_ok());
+}
+
 fn settings(model: &str, scale: u32) -> Settings {
     Settings {
         model: model.into(),

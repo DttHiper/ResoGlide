@@ -22,7 +22,6 @@ export type Plan = {
 	software: boolean;
 	spatial: boolean;
 	target: number | null;
-	rife: boolean;
 	copy: boolean;
 };
 export type Job = {
@@ -36,9 +35,11 @@ export const initialVideo: Plan = {
 	software: false,
 	spatial: true,
 	target: null,
-	rife: false,
 	copy: false,
 };
+export function videoModelsReady(plan: Plan, vsr: boolean, rife: boolean) {
+	return (!plan.spatial || vsr) && (plan.target === null || rife);
+}
 export function canDouble(v: Clip) {
 	return v.mode === "CFR" && v.fps <= 60;
 }

@@ -9,6 +9,7 @@ import {
 	type Clip,
 	type Job,
 	compatible,
+	videoModelsReady,
 	stage,
 	clock,
 } from "./videoPlan";
@@ -131,7 +132,11 @@ export default function App() {
 	const [remaining, setRemaining] = useState(0);
 	const started = useRef(0);
 	const [encoding, setEncoding] = useState(false);
-	const [scale, setScale] = useState(2);
+	const [photoScale, setPhotoScale] = useState(2);
+	const [videoScale, setVideoScale] = useState(2);
+	const [scale, setScale] = video
+		? ([videoScale, setVideoScale] as const)
+		: ([photoScale, setPhotoScale] as const);
 	const [models, setModels] = useState<Model[]>([]);
 	const [batch, setBatch] = useState(false);
 	const [queue, setQueue] = useState<Queue>({
@@ -164,6 +169,8 @@ export default function App() {
 	);
 	const [managing, setManaging] = useState(false);
 	const current = models.find((m) => m.selected);
+	const vsr = models.find((m) => m.id === "realbasicvsr");
+	const activeModel = video ? vsr : current;
 	const rifeReady = models.some((m) => m.id === "rife" && m.status === "ready");
 	const [processor, setProcessor] = useState<Processor>("auto");
 	const [hardware, setHardware] = useState<HardwareStatus>();
@@ -231,8 +238,8 @@ export default function App() {
 	function syncModels(items: Model[]) {
 		const next = items.find((m) => m.selected);
 		if (next?.id !== current?.id) {
-			clear();
-			if (next) setScale(next.id === "anime" ? 2 : next.scale);
+			if (!video) clear();
+			if (next) setPhotoScale(next.id === "anime" ? 2 : next.scale);
 		}
 		setModels(items);
 	}
@@ -249,7 +256,8 @@ export default function App() {
 		invoke<Model[]>("models")
 			.then((items) => {
 				setModels(items);
-				if (items.some((m) => m.selected && m.id === "x4plus")) setScale(4);
+				if (items.some((m) => m.selected && m.id === "x4plus"))
+					setPhotoScale(4);
 			})
 			.catch((e) => {
 				setError(String(e));
@@ -282,8 +290,8 @@ export default function App() {
 					: {
 							model: current?.id ?? "anime",
 							...encodingOptions,
-							...(valid ? axes : nativeSize),
-							scale,
+							...(!video && valid ? axes : nativeSize),
+							scale: photoScale,
 							auto: processor !== "cpu",
 							processor,
 							format: "auto",
@@ -327,7 +335,7 @@ export default function App() {
 				({ payload: [s, n, m, eta, p] }) => {
 					setStep(s);
 					setRemaining(eta && n >= 3 ? Math.ceil(eta) : 0);
-					setProgress([n, m ?? 0, p === "deterministic" ? "CPU" : p]);
+					setProgress([n, m ?? 0, p === "deterministic" ? "" : p]);
 				},
 			),
 			listen("history-warning", () => setWarning(true)),
@@ -376,6 +384,7 @@ export default function App() {
 	const ready =
 		video &&
 		compatible(video, plan, format, targetW, targetH) &&
+		videoModelsReady(plan, vsr?.status === "ready", rifeReady) &&
 		(!plan.spatial ||
 			(valid &&
 				Math.max(info.w, info.h) * scale <= 7680 &&
@@ -414,8 +423,8 @@ export default function App() {
 						processor,
 						format,
 						compact,
-						denoise,
-						model: current?.id ?? "anime",
+						denoise: 0,
+						model: plan.spatial ? "realbasicvsr" : "rife",
 					},
 					plan: { ...plan, resume },
 				});
@@ -512,9 +521,7 @@ export default function App() {
 				disabled={
 					!info ||
 					busy ||
-					(video
-						? !ready || (plan.spatial && current?.status !== "ready")
-						: !valid || (!after && current?.status !== "ready"))
+					(video ? !ready : !valid || (!after && current?.status !== "ready"))
 				}
 				onClick={video ? () => runVideo() : after ? save : enhance}
 			>
@@ -547,12 +554,7 @@ export default function App() {
 			.then(setHardware)
 			.catch(() => setHardware(undefined));
 	}
-	const motion =
-		video &&
-		(provider === "CPU" || provider === "CPUExecutionProvider (session=CPU)");
-	const used = motion
-		? t("CPU · motion compensation", "CPU · hareket dengeleme")
-		: providerName(provider, tr);
+	const used = providerName(provider, tr);
 	return (
 		<main data-theme={["system", "light", "dark"][theme]}>
 			<header>
@@ -573,8 +575,8 @@ export default function App() {
 									...q.shared,
 									model: current?.id ?? "anime",
 									...encodingOptions,
-									...(valid ? axes : nativeSize),
-									scale,
+									...(!video && valid ? axes : nativeSize),
+									scale: photoScale,
 									auto: processor !== "cpu",
 									processor,
 									denoise,
@@ -726,15 +728,22 @@ export default function App() {
 												{t("frames", "kare")}
 											</b>
 											<small>
-												{j.model === "deterministic" ? "CPU" : j.model} ·{" "}
-												{j.path}
+												{j.model} · {j.path}
 											</small>
+											{!j.resume && (
+												<small>
+													{t(
+														"This job cannot resume. Start a new export.",
+														"Bu iş sürdürülemiyor. Yeni bir dışa aktarım başlat.",
+													)}
+												</small>
+											)}
 											{j.resume && (
 												<>
 													<small>
 														{t(
-															"Select the original model and save path to resume.",
-															"Devam etmek için ilk modeli ve kayıt yolunu seç.",
+															"Choose the original save path to resume.",
+															"Devam etmek için ilk kayıt yolunu seç.",
 														)}
 													</small>
 													<button type="button" onClick={() => runVideo(j.id)}>
@@ -800,10 +809,12 @@ export default function App() {
 									>
 										<Layers />
 										<span>
-											<b>Real-ESRGAN</b>
+											<b>{video ? "RealBasicVSR" : "Real-ESRGAN"}</b>
 											<small>
-												{current?.name}{" "}
-												{current?.status !== "ready" &&
+												{video
+													? t("Video upscaling", "Video büyütme")
+													: current?.name}{" "}
+												{activeModel?.status !== "ready" &&
 													t("· Manage models", "· Modelleri yönet")}
 											</small>
 										</span>
@@ -816,7 +827,7 @@ export default function App() {
 												<button
 													type="button"
 													key={n}
-													disabled={n > (current?.scale ?? 4)}
+													disabled={n > (activeModel?.scale ?? 4)}
 													ref={scale === n ? firstOption : undefined}
 													aria-pressed={scale === n}
 													onClick={() => {
@@ -832,7 +843,7 @@ export default function App() {
 										</div>
 									</div>
 									<small>
-										{current?.scale === 2
+										{activeModel?.scale === 2
 											? t("Native 2× only", "Yalnızca doğal 2×")
 											: scale === 2
 												? t(
@@ -886,14 +897,16 @@ export default function App() {
 														)}
 											</small>
 										)}
-									<Advanced
-										t={t}
-										value={denoise}
-										change={(level) => {
-											setDenoise(level);
-											clear();
-										}}
-									/>
+									{!video && (
+										<Advanced
+											t={t}
+											value={denoise}
+											change={(level) => {
+												setDenoise(level);
+												clear();
+											}}
+										/>
+									)}
 									<hr />
 									<h3>{t("Output", "Çıktı")}</h3>
 									{info && (
@@ -1180,8 +1193,7 @@ export default function App() {
 										{provider && (
 											<span>
 												<Cpu />
-												{!motion &&
-													t("AI processor · ", "Yapay zekâ işlemcisi · ")}
+												{t("AI processor · ", "Yapay zekâ işlemcisi · ")}
 												{used}
 											</span>
 										)}
@@ -1208,7 +1220,7 @@ export default function App() {
 												{evidence.fallback}
 											</p>
 										)}
-										{!motion && (provider || hardware) && (
+										{(provider || hardware) && (
 											<details className="tech-details">
 												<summary>
 													{t("Technical details", "Teknik ayrıntılar")}
@@ -1244,17 +1256,13 @@ export default function App() {
 																)}
 													</dd>
 												</dl>
-												{!provider &&
-													hardware &&
-													hardware.notes.length > 0 && (
-														<div className="diag-notes">
-															{hardware.notes.map((n) => (
-																<div key={n}>
-																	{explainDiagnosticNote(n, tr)}
-																</div>
-															))}
-														</div>
-													)}
+												{!provider && hardware && hardware.notes.length > 0 && (
+													<div className="diag-notes">
+														{hardware.notes.map((n) => (
+															<div key={n}>{explainDiagnosticNote(n, tr)}</div>
+														))}
+													</div>
+												)}
 												{(provider || hardware?.diagnostics) && (
 													<div className="diag-raw">
 														{provider || hardware?.diagnostics}
@@ -1302,7 +1310,11 @@ export default function App() {
 			)}
 			{managing && (
 				<Models
-					items={models}
+					items={
+						video && !setup && !batch
+							? models.filter((m) => m.kind !== "upscale")
+							: models
+					}
 					sync={syncModels}
 					close={() => setManaging(false)}
 					t={t}

@@ -135,8 +135,8 @@ const messages = {
 		"Kuyrukta en fazla 100 dosya olabilir.",
 	],
 	model_network: [
-		"Download unavailable. Check your connection or import the ONNX file.",
-		"İndirme yapılamadı. Bağlantını kontrol et veya ONNX dosyasını içe aktar.",
+		"Download unavailable. Check your connection or import the model file.",
+		"İndirme yapılamadı. Bağlantını kontrol et veya model dosyasını içe aktar.",
 	],
 	model_transfer: [
 		"Transfer failed. Check your connection and disk space, then retry.",
@@ -191,8 +191,8 @@ const messages = {
 		"ORT_DYLIB_PATH geçersiz. Değişkeni kaldır veya kütüphanenin tam dosya yolunu belirtip yeniden başlat",
 	],
 	model_invalid: [
-		"Cannot read or verify the model. Check permissions and restore the selected FP32 ONNX file with the documented SHA-256",
-		"Model okunamadı veya doğrulanamadı. İzinleri kontrol et ve belgelenen SHA-256 değerine sahip seçili FP32 ONNX dosyasını geri yükle",
+		"Cannot read or verify the model. Check permissions and restore the selected model file with the documented SHA-256",
+		"Model okunamadı veya doğrulanamadı. İzinleri kontrol et ve belgelenen SHA-256 değerine sahip seçili model dosyasını geri yükle",
 	],
 	runtime_load: [
 		"Cannot load ONNX Runtime. Check the library architecture and restore version 1.23.2, then restart",

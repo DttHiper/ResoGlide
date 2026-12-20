@@ -528,7 +528,7 @@ export function Batch({
 							}
 						>
 							{models
-								.filter((m) => m.kind !== "interpolation")
+								.filter((m) => m.kind === "upscale")
 								.map((m) => (
 								<option key={m.id} value={m.id} disabled={m.status !== "ready"}>
 									{m.name}

@@ -32,8 +32,9 @@ use crate::{
             sha256_file_streaming_uninterruptible, unix_now_ms,
         },
         enhance::{
-            RealEsrganFrameProcessor, box_video_err, map_runner_error, resolve_encoding_profile,
-            resolve_stream_transport, resolve_video_output_format, validate_enhanceable_video,
+            FrameWindow, UpscaleProcessor, box_video_err, map_runner_error,
+            resolve_encoding_profile, resolve_stream_transport, resolve_video_output_format,
+            validate_enhanceable_video,
         },
         plan_audio_mux,
         probe::{FrameRateMode, VideoMetadata, inspect_video, probe_packet_timestamps_bounded},
@@ -549,7 +550,7 @@ where
 }
 
 /// Runs or resumes a checkpointed, interruption-recoverable AI video enhancement
-/// job using ResoGlide's shared Real-ESRGAN `still::Runner`.
+/// job using ResoGlide's shared `still::Runner`.
 #[allow(clippy::too_many_arguments)]
 pub fn enhance_video_resumable<F>(
     runtime: &FfmpegRuntime,
@@ -979,7 +980,7 @@ where
     let mut sessions_initialized = 0u64;
     let mut cold_init_ms = 0u64;
     let mut active_provider = manifest.execution.last_provider.clone().unwrap_or_default();
-    let mut warm_inference_run = Duration::ZERO;
+    let mut warm_fps = None;
     let mut frames_decoded_this_run = 0u64;
     let mut decoder_used = String::new();
     let mut frames_processed_this_run = 0u64;
@@ -1026,7 +1027,7 @@ where
         let manifest_cell = RefCell::new(&mut manifest);
         let progress_cell = RefCell::new(&mut on_progress);
         let frame_tap_cell = RefCell::new(&mut frame_tap);
-        let run_counters = RefCell::new((0u64, 0u64, 0u32, Duration::ZERO));
+        let run_counters = RefCell::new((0u64, 0u64, 0u32, None));
 
         let mut runner_progress = |done: u32, total: u32, status: &str| {
             if status.starts_with("retry_") {
@@ -1071,7 +1072,7 @@ where
 
         let run_res = runner.run_with_stats(workload, &mut runner_progress, |engine, _report| {
             let mut m = manifest_cell.borrow_mut();
-            let mut processor = RealEsrganFrameProcessor::new(
+            let mut processor = UpscaleProcessor::new(
                 engine,
                 options.scale,
                 options.denoise,
@@ -1105,7 +1106,7 @@ where
             c.0 += attempt.frames_decoded;
             c.1 += attempt.frames_processed;
             c.2 += attempt.segments_committed;
-            c.3 += attempt.steady_elapsed;
+            c.3 = attempt.warm_fps;
             Ok(())
         });
 
@@ -1120,7 +1121,7 @@ where
                 frames_decoded_this_run = dec;
                 frames_processed_this_run = proc_f;
                 segments_processed_this_run = seg_c;
-                warm_inference_run = steady;
+                warm_fps = steady;
             }
             Err(err) => {
                 let video_err = map_runner_error(err);
@@ -1206,9 +1207,6 @@ where
     let total_elapsed = total_started.elapsed();
     let total_ms = total_elapsed.as_millis().min(u64::MAX as u128) as u64;
     let total_frames_done = encode_summary.frames_encoded;
-    let warm_secs = warm_inference_run.as_secs_f64();
-    let warm_fps = (frames_processed_this_run > 0 && warm_secs > 0.0)
-        .then_some(frames_processed_this_run as f64 / warm_secs);
     let overall_secs = total_elapsed.as_secs_f64();
     let overall_fps = (total_frames_done > 0 && overall_secs > 0.0)
         .then_some(total_frames_done as f64 / overall_secs);
@@ -2071,7 +2069,7 @@ struct AiAttemptCounts {
     frames_decoded: u64,
     frames_processed: u64,
     segments_committed: u32,
-    steady_elapsed: Duration,
+    warm_fps: Option<f64>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2085,7 +2083,7 @@ fn run_checkpointed_ai_attempt<F, T>(
     output_format: FrameFormat,
     output_parent: &Path,
     options: &VideoEnhanceOptions,
-    processor: &mut RealEsrganFrameProcessor<'_>,
+    processor: &mut UpscaleProcessor<'_>,
     cold_session: bool,
     tiles_per_frame: u32,
     segments_reused: u32,
@@ -2120,8 +2118,8 @@ where
     )
     .map_err(box_video_err)?;
 
-    if let Some(last_seg) = manifest.segments.last() {
-        decoder
+    let previous = if let Some(last_seg) = manifest.segments.last() {
+        let boundary = decoder
             .advance_to_verified_boundary(
                 last_seg.start_frame_index + last_seg.frame_count - 1,
                 last_seg.last_pts,
@@ -2129,7 +2127,10 @@ where
                 last_seg.boundary_input_frame_sha256.as_deref(),
             )
             .map_err(box_video_err)?;
-    }
+        Some(boundary)
+    } else {
+        None
+    };
 
     let mut meter = ThroughputMeter::new(cold_session);
     let mut completed_frames = manifest.completed_frames();
@@ -2141,17 +2142,14 @@ where
         frames_decoded: 0,
         frames_processed: 0,
         segments_committed: 0,
-        steady_elapsed: Duration::ZERO,
+        warm_fps: None,
     };
-    let mut decode_buf = Vec::new();
+    let mut window = FrameWindow::new(processor, previous);
     let recheck_interval = options.limits.disk_recheck_interval_frames.max(1);
 
     loop {
         check_cancelled().map_err(box_video_err)?;
-        let Some(mut input_frame) = decoder
-            .next_frame_into(&mut decode_buf)
-            .map_err(box_video_err)?
-        else {
+        let Some(mut input_frame) = window.read(&mut decoder).map_err(box_video_err)? else {
             if let Some(writer) = current_writer.take() {
                 on_progress(make_progress(
                     VideoStage::Checkpointing,
@@ -2185,7 +2183,7 @@ where
                 .saturating_add(meter.steady_elapsed.as_millis().min(u64::MAX as u128) as u64);
             manifest.updated_at_ms = unix_now_ms();
             save_manifest_atomic(job_dir, manifest, &options.limits).map_err(box_video_err)?;
-            counts.steady_elapsed = meter.steady_elapsed;
+            counts.warm_fps = meter.fps();
             return Ok(counts);
         };
 
@@ -2263,7 +2261,7 @@ where
         let completed_segs = manifest.segments.len() as u32;
         let current_fps = meter.fps();
         let current_eta = meter.eta_secs(completed_frames, reliable_total);
-        let out_frame = {
+        let (out_frame, reused) = {
             let mut on_tile = |tile_done: u32, tile_total: u32, prov: &str| {
                 last_provider.clear();
                 last_provider.push_str(prov);
@@ -2286,7 +2284,7 @@ where
                     None,
                 ));
             };
-            match processor.process_frame_ref(&input_frame, &mut on_tile) {
+            match window.process(processor, &input_frame, &mut on_tile) {
                 Ok(f) => f,
                 Err(VideoError::Inference(_)) => {
                     // Drop incomplete segment writer and decoder cleanly so
@@ -2341,7 +2339,7 @@ where
         } else {
             None
         };
-        decode_buf = input_frame.data;
+        window.recycle(input_frame.data);
 
         let ts = out_frame.timestamp;
         current_writer
@@ -2351,7 +2349,9 @@ where
             .map_err(box_video_err)?;
         processor.reclaim_output_buffer(out_frame.data);
 
-        meter.record_active_frame(frame_start.elapsed());
+        if !reused {
+            meter.record_active_frame(frame_start.elapsed());
+        }
         completed_frames += 1;
         counts.frames_processed += 1;
         last_timestamp = Some(ts);

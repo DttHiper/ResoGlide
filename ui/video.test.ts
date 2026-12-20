@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
 	compatible,
+	videoModelsReady,
 	initialVideo,
 	clock,
 	stage,
@@ -63,4 +64,16 @@ test("inspector retains fractional cadence and millisecond durations", () => {
 	assert.equal(durationLabel(4.004), "00:04.004");
 	assert.equal(durationLabel(59.9999), "01:00");
 	assert.equal(durationLabel(62.25), "01:02.250");
+});
+
+test("only requested video models gate export", () => {
+	const both = { ...initialVideo, target: 0 };
+	const fps = { ...both, spatial: false };
+	assert.ok(videoModelsReady(initialVideo, true, false));
+	assert.ok(!videoModelsReady(initialVideo, false, true));
+	assert.ok(videoModelsReady(fps, false, true));
+	assert.ok(!videoModelsReady(fps, true, false));
+	assert.ok(!videoModelsReady(both, true, false));
+	assert.ok(!videoModelsReady(both, false, true));
+	assert.ok(videoModelsReady(both, true, true));
 });

@@ -89,6 +89,8 @@ export function Setup({
 		!!hardware?.runtime_ready,
 		selected?.status === "ready",
 		report?.video ?? "",
+		models.some((m) => m.id === "realbasicvsr" && m.status === "ready"),
+		models.some((m) => m.id === "rife" && m.status === "ready"),
 	);
 	const mac = report?.platform === "macos";
 	const win = report?.platform === "windows";
@@ -205,7 +207,7 @@ export function Setup({
 						<strong role="status">
 							{busy
 								? checking
-								: state.motion
+								: state.motion || state.aiVideo
 									? ready
 									: t("Unavailable", "Kullanılamıyor")}
 						</strong>
@@ -218,14 +220,18 @@ export function Setup({
 					</p>
 					{!busy && report && (
 						<p>
-							{state.motion ? (
+							{state.tools ? (
 								<>
 									{report.manual
 										? t("Selected", "Seçilen")
 										: t("Detected", "Algılandı")}{" "}
 									· FFmpeg + ffprobe {report.video}
-									{!state.aiVideo &&
-										t(" · Interpolation only", " · Yalnızca ara kare üretimi")}
+									<br />
+									RealBasicVSR ·{" "}
+									{state.aiVideo ? ready : t("Unavailable", "Kullanılamıyor")}
+									<br />
+									RIFE ·{" "}
+									{state.motion ? ready : t("Unavailable", "Kullanılamıyor")}
 								</>
 							) : (
 								toolError(report.video, tr)
@@ -234,7 +240,7 @@ export function Setup({
 					)}
 					{report?.selectable && (
 						<>
-							<details open={!state.motion}>
+							<details open={!state.tools}>
 								<summary>
 									{t("Install FFmpeg 6+", "FFmpeg 6+ kurulumu")}
 								</summary>
@@ -319,7 +325,7 @@ export function Setup({
 					disabled={gpuBusy}
 					onClick={close}
 				>
-					{busy || state.motion
+					{busy || state.motion || state.aiVideo
 						? t("Continue", "Devam et")
 						: t("Skip video", "Videoyu atla")}
 				</button>

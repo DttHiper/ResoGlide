@@ -168,7 +168,8 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then python_bin=python; fi
           "$python_bin" -B scripts/test_license_audit.py
           "$python_bin" -B scripts/license_audit.py check --target "$host"
-      - run: cargo test --workspace --release --locked -- --include-ignored
+      # The Core ML comparison requires separately obtained video weights.
+      - run: cargo test --workspace --release --locked -- --include-ignored --skip realbasicvsr_coreml_matches_cpu
       - name: Check packaged discovery offline without developer overrides
         shell: bash
         run: |

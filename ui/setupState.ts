@@ -30,10 +30,17 @@ export function availability(
 	runtime: boolean,
 	selected: boolean,
 	video: string,
+	vsr: boolean,
+	rife: boolean,
 ) {
 	const images = runtime && selected;
-	const motion = !!video && !video.startsWith("ffmpeg:");
-	return { images, motion, aiVideo: images && motion };
+	const tools = !!video && !video.startsWith("ffmpeg:");
+	return {
+		images,
+		tools,
+		motion: runtime && tools && rife,
+		aiVideo: runtime && tools && vsr,
+	};
 }
 export function toolError(code: string, tr: boolean) {
 	const messages: Record<string, string[]> = {

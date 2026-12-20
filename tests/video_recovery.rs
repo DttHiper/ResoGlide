@@ -2032,6 +2032,104 @@ fn interpolation_vfr_recovery_audio_and_cancellation_if_available() {
 }
 
 #[test]
+fn realbasicvsr_combined_if_available() {
+    let _serial = serial_lock();
+    let (Some(ort), Some(model), Some(rife)) = (
+        std::env::var_os("ORT_DYLIB_PATH"),
+        std::env::var_os("RESOGLIDE_REALBASICVSR"),
+        std::env::var_os("RESOGLIDE_RIFE"),
+    ) else {
+        eprintln!(
+            "Skipping combined interpolation: set ORT_DYLIB_PATH, RESOGLIDE_REALBASICVSR and RESOGLIDE_RIFE"
+        );
+        return;
+    };
+    let rt = discover_runtime(&DiscoveryConfig::default()).unwrap();
+    reset_cancel();
+    still::init_runtime(&PathBuf::from(ort)).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = VideoWorkspace::open_or_create(tmp.path().join("jobs")).unwrap();
+    let src = generate_cfr_ntsc_fixture(&rt, tmp.path(), "combined.mp4", 32, 24, 6);
+    let opts = VideoEnhanceOptions {
+        scale: 2,
+        ..Default::default()
+    };
+    let mut runner = still::Runner::with_preference(
+        models::load(&PathBuf::from(model), models::find("realbasicvsr")).unwrap(),
+        provider::Preference::Cpu,
+    );
+    let mut rec = RecoveryOptions {
+        interpolation: Some(video::FrameRateEnhancement::RifeDouble),
+        rife_model_path: Some(rife.into()),
+        rife_preference: provider::Preference::Cpu,
+        segment_max_frames: Some(3),
+        ..Default::default()
+    };
+    let out = tmp.path().join("result.mp4");
+    let mut originals = Vec::new();
+    let mut samples = Vec::new();
+    let result = enhance_video_resumable_inspecting(
+        &rt,
+        &mut runner,
+        &ws,
+        &src,
+        &out,
+        &opts,
+        &rec,
+        |_| {},
+        |_, frame| originals.push(frame.data.clone()),
+        |frame| samples.push(frame.data.clone()),
+    )
+    .unwrap();
+    assert_eq!(result.frames_processed, 6);
+    assert_eq!(samples.len(), 12);
+    assert_eq!(originals.len(), 6);
+    assert!(originals.iter().eq(samples.iter().step_by(2)));
+    assert_eq!(samples[10], samples[11]);
+    assert_eq!(result.summary.encode.format, FrameFormat::rgb24(64, 48));
+    assert_eq!(
+        audio_stream_packet_sha256(&rt, &src, 0),
+        audio_stream_packet_sha256(&rt, &out, 0)
+    );
+
+    // Simulate an interrupted job with one verified segment. The first new
+    // frame must see the same left neighbour as in the uninterrupted run.
+    let id = "temporal_resume";
+    rec.job_id = Some(id.into());
+    let resumed = tmp.path().join("resumed.mp4");
+    let cancelled =
+        enhance_video_resumable(&rt, &mut runner, &ws, &src, &resumed, &opts, &rec, |p| {
+            if p.completed_segments >= 1 && p.stage == VideoStage::Enhancing {
+                cancel();
+            }
+        });
+    reset_cancel();
+    assert!(cancelled.is_err());
+    let dir = ws.job_dir(id).unwrap();
+    let mut saved = load_manifest(&dir, &opts.limits).unwrap();
+    assert_eq!(saved.completed_frames(), 3);
+    saved.state = VideoJobState::Running;
+    saved.recovery_eligible = true;
+    save_manifest_atomic(&dir, &saved, &opts.limits).unwrap();
+    let mut replay = Vec::new();
+    let result = enhance_video_resumable_inspecting(
+        &rt,
+        &mut runner,
+        &ws,
+        &src,
+        &resumed,
+        &opts,
+        &rec,
+        |_| {},
+        |_, _| {},
+        |frame| replay.push(frame.data.clone()),
+    )
+    .unwrap();
+    assert_eq!(result.frames_processed, 3);
+    assert_eq!(samples, replay);
+}
+
+#[test]
 fn interpolation_combined_fp32_if_available() {
     let _serial = serial_lock();
     let (Ok(rt), Some((ort, model))) = (
@@ -2611,5 +2709,97 @@ fn hd_720p_interpolation_preserves_full_duration_and_audio_on_cpu_and_auto() {
             "expected full 0.200s duration on 720p interpolated output ({mode:?}), got {dur:.6}s"
         );
         assert_eq!(audio_stream_packet_sha256(&rt, &dest, 0), src_audio);
+    }
+}
+
+// Run explicitly on Apple Silicon with the local pinned assets. Compare
+// pre-encoder samples, so differences in video codecs cannot mask drift.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+#[ignore = "requires FFmpeg, ORT_DYLIB_PATH, RESOGLIDE_REALBASICVSR and RESOGLIDE_RIFE"]
+fn realbasicvsr_coreml_matches_cpu() {
+    let _serial = serial_lock();
+    reset_cancel();
+    let asset = |name| PathBuf::from(std::env::var_os(name).expect("missing local test asset"));
+    still::init_runtime(&asset("ORT_DYLIB_PATH")).unwrap();
+    let rt = discover_runtime(&DiscoveryConfig::default()).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = VideoWorkspace::open_or_create(tmp.path().join("jobs")).unwrap();
+    for (w, h) in [(32, 24), (128, 96)] {
+        let src = generate_cfr_ntsc_fixture(&rt, tmp.path(), &format!("input-{w}.mp4"), w, h, 6);
+        let run = |preference, label| {
+            let mut runner = still::Runner::with_preference(
+                models::load(
+                    &asset("RESOGLIDE_REALBASICVSR"),
+                    models::find("realbasicvsr"),
+                )
+                .unwrap(),
+                preference,
+            );
+            let rec = RecoveryOptions {
+                interpolation: Some(video::FrameRateEnhancement::RifeDouble),
+                rife_model_path: Some(asset("RESOGLIDE_RIFE")),
+                rife_preference: preference,
+                segment_max_frames: Some(3),
+                ..Default::default()
+            };
+            let out = tmp.path().join(format!("{label}-{w}.mp4"));
+            let mut frames = Vec::new();
+            let result = enhance_video_resumable_inspecting(
+                &rt,
+                &mut runner,
+                &ws,
+                &src,
+                &out,
+                &VideoEnhanceOptions::default(),
+                &rec,
+                |_| {},
+                |_, _| {},
+                |frame| frames.push(frame.data.clone()),
+            )
+            .unwrap();
+            let summary = result.summary;
+            eprintln!(
+                "{w}x{h} {label} {} {:?} assembly={}ms",
+                summary.provider, summary.metrics, result.assembly_ms
+            );
+            assert_eq!(frames.len(), 12);
+            assert_eq!(summary.encode.format, FrameFormat::rgb24(w * 2, h * 2));
+            assert_eq!(
+                audio_stream_packet_sha256(&rt, &src, 0),
+                audio_stream_packet_sha256(&rt, &out, 0)
+            );
+            if preference != provider::Preference::Cpu {
+                assert!(summary.provider.contains("CoreMLExecutionProvider"));
+                assert!(!summary.provider.contains("fallback:"));
+            }
+            if w == 128 {
+                assert!(
+                    frames
+                        .iter()
+                        .step_by(2)
+                        .zip(frames.iter().step_by(2).skip(1))
+                        .all(|(a, b)| a != b)
+                );
+                assert!(summary.metrics.warm_fps.is_some());
+            }
+            frames
+        };
+        let cpu = run(provider::Preference::Cpu, "cpu");
+        let ml = run(provider::Preference::Automatic, "coreml");
+        let mut peak = 0;
+        let mut worst_rms = 0f64;
+        for (a, b) in cpu.iter().zip(&ml) {
+            assert_eq!(a.len(), b.len());
+            let mut squared = 0u64;
+            for (x, y) in a.iter().zip(b) {
+                let delta = x.abs_diff(*y);
+                peak = peak.max(delta);
+                squared += u64::from(delta).pow(2);
+            }
+            worst_rms = worst_rms.max((squared as f64 / a.len() as f64).sqrt());
+        }
+        eprintln!("Max RGB delta {peak}, worst frame RMS {worst_rms}");
+        assert!(peak <= 2 && worst_rms <= 0.5);
     }
 }

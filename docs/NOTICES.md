@@ -49,6 +49,10 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
+## RealBasicVSR
+
+Kelvin C.K. Chan, Shangchen Zhou, Xiangyu Xu and Chen Change Loy, *Investigating Tradeoffs in Real-World Video Super-Resolution* (CVPR 2022). [Original project](https://github.com/ckkelvinchan/RealBasicVSR) and [OpenMMLab MMagic](https://github.com/open-mmlab/mmagic/tree/main/configs/real_basicvsr) code is licensed under Apache-2.0. The REDS 150k checkpoint is obtained separately from OpenMMLab or imported locally. The installer includes no weights. The code license does not establish separate rights to redistribute the checkpoint.
+
 ## RIFE v4.25 Lite (Practical-RIFE)
 
 Optional optical-flow video frame interpolation model (`rife_v4.25_lite.onnx`, separately downloaded or imported in-app; never bundled in installers). Original implementation by Megvii Research / hzwer ([Practical-RIFE](https://github.com/hzwer/Practical-RIFE)), MIT License.

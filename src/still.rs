@@ -355,6 +355,9 @@ pub fn enhance_verified(
     mut progress: impl FnMut(u32, u32, &str),
 ) -> Result<(DynamicImage, String)> {
     dimensions(input, scale)?;
+    if model.spec.kind != models::ModelKind::Upscale {
+        return Err("model_selection:".into());
+    }
     with_engine(
         model,
         auto,
@@ -390,6 +393,7 @@ pub(crate) struct RunStats {
 }
 
 pub(crate) struct Engine {
+    pub(crate) temporal: bool,
     native: u32,
     session: ort::session::Session,
     _profile: tempfile::TempDir,
@@ -411,6 +415,9 @@ fn verified_provider(plan: &Plan, session: &mut ort::session::Session) -> Result
 }
 
 impl Engine {
+    pub(crate) fn provider(&self) -> &str {
+        &self.provider
+    }
     pub fn frame(
         &mut self,
         input: &DynamicImage,
@@ -436,6 +443,7 @@ impl Engine {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn frame_rgb_into(
         &mut self,
+        neighbours: Option<[&[u8]; 2]>,
         rgb: &[u8],
         dims: (u32, u32),
         scale: u32,
@@ -455,8 +463,13 @@ impl Engine {
             denoise,
             &mut self.scratch,
             out_rgb,
-            |tile, n, total, inf_scratch| {
-                let out_dims = inference::run_into(tile, session, native, inf_scratch)
+            |tile, origin, n, total, inf_scratch| {
+                let context = neighbours.map(|frames| inference::Neighbours {
+                    frames,
+                    stride: dims.0 as usize,
+                    origin,
+                });
+                let out_dims = inference::run_into(context, tile, session, native, inf_scratch)
                     .map_err(|e| Failure("execution", e))?;
                 if provider.is_empty() {
                     *provider = verified_provider(plan, session)?;
@@ -528,12 +541,21 @@ impl Runner {
             return (plan.clone(), None);
         }
         let mut plan = provider::capabilities().select(self.preference, workload);
+        if self.model.spec.kind == models::ModelKind::Video
+            && matches!(plan.config, provider::Config::CoreMl { .. })
+        {
+            // RealBasicVSR has a fixed triplet shape even for tiny clips.
+            // Never retry with the legacy image converter on this graph.
+            plan.config = provider::Config::CoreMl { fixed: true };
+            plan.fallbacks = vec![provider::Config::Cpu];
+        }
         let (w, h, frames) = workload;
         let probe = precision::prepare(
             &self.model,
             &mut plan,
             Shape::Tile,
-            crate::tile_count(w, h).saturating_mul(frames) >= 24,
+            self.model.spec.kind != models::ModelKind::Video
+                && crate::tile_count(w, h).saturating_mul(frames) >= 24,
         );
         (plan, probe)
     }
@@ -592,7 +614,7 @@ impl Runner {
     ) -> Result<(crate::animation::Input, String)> {
         use crate::animation::Input;
         let size = input.output_size(scale, axes)?;
-        if scale > self.model.spec.scale {
+        if self.model.spec.kind != models::ModelKind::Upscale || scale > self.model.spec.scale {
             return Err("model_selection:".into());
         }
         // Hold the last tile notification until the custom frame is ready.
@@ -658,8 +680,12 @@ impl Runner {
             probe.run(&self.model, &mut plan)?;
             calibration = start.elapsed();
         }
+        let initialize = match self.model.spec.kind {
+            models::ModelKind::Video => crate::realbasicvsr::session,
+            _ => inference::build_session,
+        };
         let (value, provider, mut stats) =
-            self.run_plan_with_stats(plan, progress, work, inference::build_session)?;
+            self.run_plan_with_stats(plan, progress, work, initialize)?;
         stats.cold_init_duration += calibration;
         Ok((value, provider, stats))
     }
@@ -712,6 +738,7 @@ impl Runner {
                     stats.sessions_initialized += 1;
                     self.session_inits += 1;
                     self.engine = Some(Engine {
+                        temporal: self.model.spec.kind == models::ModelKind::Video,
                         native: self.model.spec.scale,
                         session,
                         _profile: dir,

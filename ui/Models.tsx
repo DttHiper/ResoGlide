@@ -6,9 +6,9 @@ import type { Translate } from "./Viewer";
 import { resourceError } from "./resources";
 
 export type Model = {
-	id: "anime" | "x2plus" | "x4plus" | "rife";
+	id: "anime" | "x2plus" | "x4plus" | "rife" | "realbasicvsr";
 	name: string;
-	kind: "upscale" | "interpolation";
+	kind: "upscale" | "interpolation" | "video";
 	scale: number;
 	bytes: number;
 	status: "ready" | "missing" | "invalid";
@@ -70,6 +70,10 @@ export function Models({
 		x4plus: t(
 			"For large photo prints and fine textures in landscapes and portraits.",
 			"Büyük fotoğraf baskıları, manzara ve portrelerde ince dokular için.",
+		),
+		realbasicvsr: t(
+			"Video upscaling with adjacent frames. Import the official 52f77c2c .pth file.",
+			"Komşu karelerle video büyütme. İçe aktarmak için resmî 52f77c2c .pth dosyasını seç.",
 		),
 		rife: t(
 			"Optical-flow AI video frame interpolation (2× and custom target FPS up to 120).",
@@ -152,9 +156,7 @@ export function Models({
 						<section key={m.id} className="model-row" aria-label={m.name}>
 							<div className="model-copy">
 								<h3>
-									{m.kind === "interpolation"
-										? m.name
-										: `Real-ESRGAN ${m.name}`}
+									{m.kind !== "upscale" ? m.name : `Real-ESRGAN ${m.name}`}
 								</h3>
 								<p>{descriptions[m.id]}</p>
 								<small>
@@ -202,7 +204,7 @@ export function Models({
 												<Check />
 												{t("Selected", "Seçili")}
 											</span>
-										) : ready && m.kind === "interpolation" ? (
+										) : ready && m.kind !== "upscale" ? (
 											<span className="chosen">
 												<Check />
 												{t("Ready", "Hazır")}
@@ -266,7 +268,9 @@ export function Models({
 												? `${size(progress)} / ${size(m.bytes)}`
 												: job.action === "download"
 													? t("Connecting…", "Bağlanılıyor…")
-													: t("Choose an ONNX file", "ONNX dosyası seç")}
+													: m.kind === "video"
+														? t("Choose a .pth file", ".pth dosyası seç")
+														: t("Choose an ONNX file", "ONNX dosyası seç")}
 									</small>
 								</div>
 							)}
@@ -283,6 +287,8 @@ export function Models({
 				<br />
 				Real-ESRGAN © Xintao Wang · BSD-3-Clause · ONNX {t("by", "dönüşümü")}{" "}
 				SkillSafe
+				<br />
+				RealBasicVSR · OpenMMLab
 				<br />
 				RIFE © Megvii / Practical-RIFE · MIT
 			</small>

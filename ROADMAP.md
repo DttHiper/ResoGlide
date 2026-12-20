@@ -2,6 +2,10 @@
 
 Official targets are **macOS Apple Silicon (arm64)**, **Windows x64**, and **Linux x64**.
 
+## v1.3.0
+
+- Use RealBasicVSR for video upscaling and RIFE for frame rate increases. Accelerate video on Apple Silicon with fixed-shape Core ML sessions and reuse results for identical consecutive frame windows.
+
 ## v1.2.5
 
 - On eligible NVIDIA GPUs, compare CUDA TF32 and available TensorRT modes, including FP16, against CUDA FP32 for upscaling and RIFE. Use local quality and timing checks, with automatic FP32 retry.
@@ -37,8 +41,8 @@ Official targets are **macOS Apple Silicon (arm64)**, **Windows x64**, and **Lin
 ## v1.0.0
 
 - **Core image & animation engine:** Tiled FP32 ONNX inference, interactive split-slider workspace, GIF/animated WebP synchronized playback, model manager (SHA-256 verified downloads & offline import), sequential batch queue with persistent recovery, local history, noise reduction, custom output dimensions/encoding, and processor selection (`Automatic`, `GPU + CPU`, `CPU only`).
-- **Video workspace & AI interpolation:** Shell-free external FFmpeg/ffprobe 6+ streaming pipeline for MP4, MOV, and WebM; 2×/4× AI video upscaling; optical-flow AI frame interpolation (**RIFE v4.25 Lite**, up to 120 FPS, CFR and VFR) with classic CPU motion-compensated fallback; audio preservation, rational A/V sync, lossless FFV1/Raw NUT checkpointing and crash recovery; and optional hardware video codecs with automatic software fallback.
-- **Packaging, licensing & signed updates:** Native Tauri v2 updater with Minisign signature verification and maintenance gating against GitHub Releases `latest.json`, guided external FFmpeg setup, three Real-ESRGAN FP32 ONNX upscaling models (`x4plus Anime 6B`, `x2plus`, `x4plus`) plus **RIFE v4.25 Lite** (`rife_v4.25_lite.onnx`) with in-app download and offline import, automated SPDX license auditing (`licenses/policy.json`, per-target `THIRD-PARTY-NOTICES.txt`, `MPL-SOURCES.zip`), and automated GitHub Releases packaging (`.dmg`, Windows NSIS `*-setup.exe`, Linux `.deb` and `.rpm`).
+- **Video workspace & AI interpolation:** Shell-free external FFmpeg/ffprobe 6+ streaming pipeline for MP4, MOV, and WebM; 2×/4× RealBasicVSR video upscaling; optical-flow AI frame interpolation (**RIFE v4.25 Lite**, up to 120 FPS, CFR and VFR) with same-model CPU retry; audio preservation, rational A/V sync, lossless FFV1/Raw NUT checkpointing and crash recovery; and optional hardware video codecs with automatic software fallback.
+- **Packaging, licensing & signed updates:** Native Tauri v2 updater with Minisign signature verification and maintenance gating against GitHub Releases `latest.json`, guided external FFmpeg setup, three Real-ESRGAN FP32 ONNX upscaling models (`x4plus Anime 6B`, `x2plus`, `x4plus`) for images and animations, RealBasicVSR for video and **RIFE v4.25 Lite** (`rife_v4.25_lite.onnx`) with in-app download and offline import, automated SPDX license auditing (`licenses/policy.json`, per-target `THIRD-PARTY-NOTICES.txt`, `MPL-SOURCES.zip`), and automated GitHub Releases packaging (`.dmg`, Windows NSIS `*-setup.exe`, Linux `.deb` and `.rpm`).
 
 ## Next steps
 

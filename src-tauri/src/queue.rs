@@ -67,7 +67,13 @@ impl Settings {
         ) {
             return Err("batch_format:".into());
         }
-        self.spec()
+        self.spec().and_then(|spec| {
+            if spec.kind == models::ModelKind::Upscale {
+                Ok(spec)
+            } else {
+                Err("model_selection:".into())
+            }
+        })
     }
     pub fn preference(&self) -> Reply<Preference> {
         match self.processor.as_deref() {

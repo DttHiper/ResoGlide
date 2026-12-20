@@ -33,8 +33,8 @@
 
 - **No account required.** ResoGlide collects no telemetry, keeps your files on your computer and asks before downloading models, GPU runtimes or updates.
 - **Still images & animations** — Work with PNG, JPEG, 24-bit BMP, GIF and WebP files, including animated WebP. Compare the original and the result with a slider or process up to 100 files in a batch. ResoGlide saves your queue and history locally.
-- **Video workspace** — Upscale MP4, MOV, WebM and MKV videos by 2× or 4×. Use **RIFE v4.25 Lite** to interpolate frames at up to 120 FPS for constant or variable frame rates (CFR and VFR). ResoGlide can fall back to CPU motion compensation. It preserves audio and lets you resume interrupted jobs from lossless checkpoints. Hardware support includes VideoToolbox, NVDEC/NVENC, QSV, AMF and VA-API.
-- **AI models** — Three FP32 Real-ESRGAN ONNX models (`x4plus Anime 6B`, `x2plus`, `x4plus`) handle upscaling. **RIFE v4.25 Lite** (`rife_v4.25_lite.onnx`) handles video frame interpolation.
+- **Video workspace** — Upscale MP4, MOV, WebM and MKV videos by 2× or 4×. Use **RIFE v4.25 Lite** to interpolate frames at up to 120 FPS for constant or variable frame rates (CFR and VFR). Only **RealBasicVSR** upscales video. If acceleration fails, the same models can run on CPU. It preserves audio and lets you resume interrupted jobs from lossless checkpoints. Hardware support includes VideoToolbox, NVDEC/NVENC, QSV, AMF and VA-API.
+- **AI models** — Three FP32 Real-ESRGAN ONNX models (`x4plus Anime 6B`, `x2plus`, `x4plus`) upscale images and animations. **RIFE v4.25 Lite** (`rife_v4.25_lite.onnx`) handles video frame interpolation.
 - **Hardware acceleration** — Choose **Automatic**, **GPU + CPU** or **CPU only**. Depending on your system, ResoGlide can use Core ML, TensorRT/CUDA, DirectML, MIGraphX or OpenVINO.
 
 > **Supported platforms:** macOS Apple Silicon (arm64), Windows x64, and Linux x64. Intel macOS is not supported.
@@ -62,7 +62,8 @@ The macOS app is not notarized, and the Windows installer has no Authenticode si
 
 ### Models & video tools
 
-- **Models** — Open **Manage models** to download a Real-ESRGAN model for upscaling or **RIFE v4.25 Lite** for frame interpolation. You can also import models offline. ResoGlide checks each model’s file size and SHA-256 checksum. The installers do not include model weights.
+- **Models** — Open **Manage models** to download Real-ESRGAN for images, **RealBasicVSR** for video upscaling or **RIFE v4.25 Lite** for frame interpolation. Combined video jobs require both video models. You can also import models offline. ResoGlide checks each model’s file size and SHA-256 checksum. The installers do not include model weights.
+- **Video upscaling** — For offline import use the [OpenMMLab REDS 150k checkpoint](https://github.com/open-mmlab/mmagic/tree/main/configs/real_basicvsr) ending in `52f77c2c.pth`. ResoGlide processes overlapping groups of three frames at 4× and resizes for 2×. Long clips can be slow on CPU. Start a new export for older jobs that used Real-ESRGAN or classic motion compensation.
 - **Video processing** — Install matching versions of `ffmpeg` and `ffprobe` (6.0 or later). For Windows or Linux, choose a versioned `win64` or `linux64` archive from [FFmpeg Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases). On Apple Silicon, use [Homebrew](https://formulae.brew.sh/formula/ffmpeg). Open **Settings → Dependency setup** to check the installation or select `ffmpeg` manually. Builds with `--enable-nonfree` are unsupported. You can work with still images and animations without FFmpeg.
 
 ### GPU acceleration

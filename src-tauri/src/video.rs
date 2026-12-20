@@ -40,8 +40,6 @@ pub struct Plan {
     #[serde(default)]
     software: bool,
     target: Option<u32>,
-    #[serde(default)]
-    rife: bool,
     copy: bool,
     resume: Option<String>,
 }
@@ -228,37 +226,37 @@ pub async fn video_jobs(app: AppHandle, discard: Option<String>) -> Reply<Vec<Jo
                     id,
                     path: raw.output.output_path.display().to_string(),
                     frames: raw.completed_frames(),
-                    model: raw.model.model_id,
-                    resume: raw.state != VideoJobState::Failed,
+                    resume: raw.state != VideoJobState::Failed
+                        && supported_job(&raw.model.model_id, raw.output.interpolation),
+                    model: match (raw.model.model_id.as_str(), raw.output.interpolation) {
+                        ("realbasicvsr", Some(rate)) if rate.is_rife() => {
+                            "RealBasicVSR + RIFE".into()
+                        }
+                        ("realbasicvsr", _) => "RealBasicVSR".into(),
+                        ("deterministic", Some(rate)) if rate.is_rife() => "RIFE".into(),
+                        _ => raw.model.model_id,
+                    },
                 })
             })
             .collect())
     })
     .await
 }
-fn interpolation(
-    target: Option<u32>,
-    fps: f64,
-    mode: &str,
-    rife: bool,
-) -> Reply<Option<FrameRateEnhancement>> {
+fn supported_job(model: &str, fps: Option<FrameRateEnhancement>) -> bool {
+    (model == "realbasicvsr" || (model == "deterministic" && fps.is_some()))
+        && fps.is_none_or(FrameRateEnhancement::is_rife)
+}
+
+fn interpolation(target: Option<u32>, fps: f64, mode: &str) -> Reply<Option<FrameRateEnhancement>> {
     match target {
         None => Ok(None),
-        Some(0) if mode == "CFR" && fps <= 60.0 => Ok(Some(if rife {
-            FrameRateEnhancement::RifeDouble
-        } else {
-            FrameRateEnhancement::Double
-        })),
+        Some(0) if mode == "CFR" && fps <= 60.0 => Ok(Some(FrameRateEnhancement::RifeDouble)),
         Some(n) if n <= 120 && f64::from(n) > fps => {
             let rate = Rational {
                 num: n.into(),
                 den: 1,
             };
-            Ok(Some(if rife {
-                FrameRateEnhancement::RifeTarget(rate)
-            } else {
-                FrameRateEnhancement::Target(rate)
-            }))
+            Ok(Some(FrameRateEnhancement::RifeTarget(rate)))
         }
         _ => Err("video_fps:".into()),
     }
@@ -320,6 +318,9 @@ pub async fn process_video(
         let mut previous = None;
         if let Some(id) = plan.resume {
             let m = manifest(&store, &id, &ws.source)?;
+            if !supported_job(&m.model.model_id, m.output.interpolation) {
+                return Err("video_job:".into());
+            }
             spatial = m.model.model_id != "deterministic";
             settings.model = m.model.model_id;
             settings.scale = m.enhancement.scale;
@@ -332,8 +333,7 @@ pub async fn process_video(
             rec.interpolation = m.output.interpolation;
             previous = Some(m.output.output_path);
         } else {
-            rec.interpolation =
-                interpolation(plan.target, clip.details.fps, clip.details.mode, plan.rife)?;
+            rec.interpolation = interpolation(plan.target, clip.details.fps, clip.details.mode)?;
             if plan.copy {
                 opts.audio_policy = AudioCodecPolicy::CopyOnly;
             }
@@ -359,6 +359,8 @@ pub async fn process_video(
             rec.rife_model_path = Some(lib.path(rife_spec)?);
         }
         let (w, h) = if spatial {
+            settings.model = "realbasicvsr".into();
+            settings.denoise = 0;
             let spec = settings.spec()?;
             opts.scale = settings.scale;
             opts.target_width = settings.width;
@@ -380,17 +382,9 @@ pub async fn process_video(
             }
             settings = Settings {
                 format: ext.into(),
-                model: if use_rife {
-                    "RIFE v4.25 Lite".into()
-                } else {
-                    "CPU · FPS".into()
-                },
-                processor: Some(if use_rife {
-                    preference.as_str().into()
-                } else {
-                    "cpu".into()
-                }),
-                auto: use_rife && preference != resoglide_core::provider::Preference::Cpu,
+                model: "RIFE v4.25 Lite".into(),
+                processor: Some(preference.as_str().into()),
+                auto: preference != resoglide_core::provider::Preference::Cpu,
                 scale: 1,
                 ..Default::default()
             };
@@ -445,12 +439,10 @@ pub async fn process_video(
                 let lib = Library::new(app)?;
                 let _lease = lib.lease()?;
                 assets::init(app)?;
-                let mut runner = lib.for_job(
-                    &settings.model,
-                    settings.scale,
-                    preference,
-                    ws.runner.take(),
-                )?;
+                let spec = settings.spec()?;
+                let _pin = lib.pin(spec, false)?;
+                let mut runner =
+                    resoglide_core::still::Runner::with_preference(lib.load(spec)?, preference);
                 let result = enhance_video_resumable(
                     &clip.runtime,
                     &mut runner,
@@ -462,7 +454,6 @@ pub async fn process_video(
                     report,
                 )
                 .map_err(err)?;
-                ws.runner = Some(runner);
                 Ok((
                     result.summary.provider,
                     Codecs::new(result.summary.decode.decoder, result.summary.encode),
@@ -531,20 +522,34 @@ pub async fn process_video(
     .await
 }
 #[test]
+fn video_models_are_exclusive() {
+    use FrameRateEnhancement::{Double, RifeDouble};
+    for old in ["anime", "x2plus", "x4plus"] {
+        assert!(!supported_job(old, Some(RifeDouble)));
+        assert!(!supported_job(old, None));
+    }
+    assert!(!supported_job("deterministic", None));
+    assert!(!supported_job("realbasicvsr", Some(Double)));
+    assert!(supported_job("realbasicvsr", None));
+    assert!(supported_job("realbasicvsr", Some(RifeDouble)));
+    assert!(supported_job("deterministic", Some(RifeDouble)));
+}
+
+#[test]
 fn validate_desktop_rate() {
-    assert!(interpolation(Some(0), 24.0, "VFR", false).is_err());
-    assert!(interpolation(Some(0), 60.0, "CFR", false).is_ok());
+    assert!(interpolation(Some(0), 24.0, "VFR").is_err());
+    assert!(interpolation(Some(0), 60.0, "CFR").is_ok());
     assert!(
-        interpolation(Some(0), 60.0, "CFR", true)
+        interpolation(Some(0), 60.0, "CFR")
             .unwrap()
             .unwrap()
             .is_rife()
     );
-    assert!(interpolation(Some(24), 24.0, "CFR", false).is_err());
-    assert!(interpolation(Some(121), 30.0, "CFR", false).is_err());
-    assert!(interpolation(Some(120), 29.97, "VFR", false).is_ok());
+    assert!(interpolation(Some(24), 24.0, "CFR").is_err());
+    assert!(interpolation(Some(121), 30.0, "CFR").is_err());
+    assert!(interpolation(Some(120), 29.97, "VFR").is_ok());
     assert!(
-        interpolation(Some(120), 29.97, "VFR", true)
+        interpolation(Some(120), 29.97, "VFR")
             .unwrap()
             .unwrap()
             .is_rife()

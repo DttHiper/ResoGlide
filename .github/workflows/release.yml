@@ -9,7 +9,7 @@ on:
       tag:
         description: Existing release tag (select the same tag as the workflow ref)
         required: true
-        default: v1.2.5
+        default: v1.3.0
 
 permissions:
   contents: read
@@ -105,17 +105,17 @@ jobs:
           echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
 
           cat > release-notes.md <<'EOF'
-          ## Automatic NVIDIA precision selection
+          ## Video upscaling with RealBasicVSR
 
-          - With CUDA active on Windows or Linux x64, Automatic and GPU + CPU compare eligible TF32 and TensorRT modes against CUDA FP32 for upscaling and RIFE. FP16 requires a compatible TensorRT 10 installation. No additional model or runtime is downloaded during processing.
-          - The first large job can take longer. A mode must reduce median inference time by at least 10% on stable local samples and pass the image quality checks. Results vary by GPU and model. Sample checks cannot guarantee identical pixels on every file.
-          - ResoGlide retries with CUDA FP32 if the selected mode fails. Video diagnostics show the sessions used for upscaling and RIFE.
+          - RealBasicVSR uses neighbouring frames for 2× and 4× video upscaling. RIFE v4.25 Lite handles frame rate increases. Image and animation models are unchanged.
+          - Download or import the required models in Manage models. Combined jobs require both models. Video jobs saved with older methods cannot resume. Start a new job from the original file.
+          - Apple Silicon uses Core ML when available. Identical consecutive frame windows reuse the previous result. High resolutions and CPU processing can still take considerable time.
 
-          ## NVIDIA ekran kartlarında otomatik hassasiyet seçimi
+          ## RealBasicVSR ile video büyütme
 
-          - Windows veya Linux x64’te CUDA etkinken Otomatik ve GPU + CPU seçenekleri, büyütme ve RIFE için uygun TF32 ve TensorRT modlarını CUDA FP32 ile karşılaştırır. FP16 için uyumlu TensorRT 10 kurulu olmalıdır. İşlem sırasında ek model veya çalışma zamanı indirilmez.
-          - İlk büyük işlem daha uzun sürebilir. Bir modun seçilmesi için yerel örneklerde ölçümlerin tutarlı olması, ortanca işlem süresinin en az %10 kısalması ve görüntü kalitesi kontrollerinin geçilmesi gerekir. Sonuçlar ekran kartına ve modele göre değişir. Örnekler her dosyada aynı pikselleri garanti etmez.
-          - Seçilen mod başarısız olursa ResoGlide CUDA FP32 ile yeniden dener. Video tanılamasında büyütme ve RIFE için kullanılan oturumları görebilirsiniz.
+          - RealBasicVSR videoları 2× ve 4× büyütürken komşu kareleri kullanır. Kare hızını RIFE v4.25 Lite artırır. Görsel ve animasyon modelleri değişmedi.
+          - Gerekli modelleri Modelleri yönet ekranından indirin veya içe aktarın. İki işlemi birlikte yapmak için iki model de gerekir. Eski yöntemlerle kaydedilmiş video işlerine devam edilemez. Özgün dosyadan yeni bir işlem başlatın.
+          - Apple Silicon üzerinde kullanılabildiğinde Core ML devreye girer. Ardışık kare grupları birebir aynıysa önceki sonuç kullanılır. Yüksek çözünürlüklerde veya CPU ile işlem uzun sürebilir.
 
           ## Downloads · İndirme
 
@@ -126,7 +126,7 @@ jobs:
           | Debian / Ubuntu x64 | `ResoGlide-Linux-x64.deb` |
           | Fedora / RHEL x64 | `ResoGlide-Linux-x64.rpm` |
 
-          [Installation and GPU setup](https://github.com/DttHiper/ResoGlide/blob/v1.2.5/README.md) · [Kurulum ve GPU ayarları](https://github.com/DttHiper/ResoGlide/blob/v1.2.5/README.tr.md)
+          [Installation and GPU setup](https://github.com/DttHiper/ResoGlide/blob/v1.3.0/README.md) · [Kurulum ve GPU ayarları](https://github.com/DttHiper/ResoGlide/blob/v1.3.0/README.tr.md)
 
           ### SHA-256
 

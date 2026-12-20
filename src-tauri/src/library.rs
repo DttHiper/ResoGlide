@@ -236,7 +236,7 @@ fn download(spec: &Model) -> Reply<reqwest::blocking::Response> {
     reqwest::blocking::Client::builder()
         .https_only(true)
         .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(180))
         .build()
         .and_then(|c| c.get(spec.url).send())
         .and_then(|r| r.error_for_status())
@@ -278,7 +278,14 @@ pub async fn manage_model(app: AppHandle, id: String, action: Action) -> Reply<V
                     let Some(file) = app
                         .dialog()
                         .file()
-                        .add_filter("ONNX", &["onnx"])
+                        .add_filter(
+                            "Model",
+                            &[if spec.kind == ModelKind::Video {
+                                "pth"
+                            } else {
+                                "onnx"
+                            }],
+                        )
                         .blocking_pick_file()
                     else {
                         return Ok(lib.entries());

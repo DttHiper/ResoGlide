@@ -156,7 +156,7 @@ fn engine_prefix(
     ))
 }
 
-fn prepare_trt_cache_in(dir: &Path, check_space: bool) -> Option<PathBuf> {
+pub(crate) fn prepare_model_cache(dir: &Path, check_space: bool) -> Option<PathBuf> {
     if dir.exists() {
         let meta = dir.symlink_metadata().ok()?;
         if meta.file_type().is_symlink() || !meta.is_dir() {
@@ -577,7 +577,7 @@ pub(crate) fn build_for_shape(
                 .with_static_input_shapes(fixed);
             if fixed
                 && let Some(cache_dir) =
-                    crate::still::coreml_cache_dir().and_then(|d| prepare_trt_cache_in(&d, true))
+                    crate::still::coreml_cache_dir().and_then(|d| prepare_model_cache(&d, true))
                 && let Some(cache_str) = cache_dir.to_str()
             {
                 ep = ep.with_model_cache_dir(cache_str);
@@ -612,7 +612,7 @@ pub(crate) fn build_for_shape(
             let mut load = None;
             if fixed
                 && let Some(cache_dir) =
-                    crate::still::migraphx_cache_dir().and_then(|d| prepare_trt_cache_in(&d, true))
+                    crate::still::migraphx_cache_dir().and_then(|d| prepare_model_cache(&d, true))
             {
                 let file = cache_dir.join(migraphx_cache_file(
                     bytes,
@@ -641,7 +641,7 @@ pub(crate) fn build_for_shape(
             plugin,
         } => {
             let cache_dir =
-                crate::still::ov_cache_dir().and_then(|d| prepare_trt_cache_in(&d, true));
+                crate::still::ov_cache_dir().and_then(|d| prepare_model_cache(&d, true));
             if let Some(ref d) = cache_dir {
                 active_bounded_cache = Some(d.clone());
             }
@@ -688,7 +688,7 @@ pub(crate) fn build_for_shape(
                 .with_profile_opt_shapes(&shape)
                 .with_profile_max_shapes(&shape);
             if let Some(cache_dir) =
-                crate::still::trt_cache_dir().and_then(|d| prepare_trt_cache_in(d, true))
+                crate::still::trt_cache_dir().and_then(|d| prepare_model_cache(d, true))
                 && let Some(cache_str) = cache_dir.to_str()
                 && let Some(prefix) = engine_prefix(bytes, device, vram_mib, input, fp16)
             {
@@ -746,7 +746,14 @@ const U8_TO_F32: [f32; 256] = {
     lut
 };
 
+pub(crate) struct Neighbours<'a> {
+    pub frames: [&'a [u8]; 2],
+    pub stride: usize,
+    pub origin: (u32, u32),
+}
+
 pub(crate) fn run_into(
+    neighbours: Option<Neighbours<'_>>,
     input: &Image,
     session: &mut Session,
     native: u32,
@@ -789,7 +796,27 @@ pub(crate) fn run_into(
             }
         }
     }
-    let tensor = TensorRef::from_array_view(([1, 3, ph, pw], scratch.input_f32.as_slice()))?;
+    let batch = if let Some(context) = neighbours {
+        scratch.input_f32.resize(total * 3, 0.);
+        scratch.input_f32.copy_within(..total, total);
+        let (left, top) = context.origin;
+        for (frame, base) in context.frames.into_iter().zip([0, total * 2]) {
+            for y in 0..ph {
+                let row = ((top as usize + y.min(h - 1)) * context.stride + left as usize) * 3;
+                for x in 0..pw {
+                    let src = row + x.min(w - 1) * 3;
+                    for c in 0..3 {
+                        scratch.input_f32[base + c * plane + y * pw + x] =
+                            U8_TO_F32[frame[src + c] as usize];
+                    }
+                }
+            }
+        }
+        3
+    } else {
+        1
+    };
+    let tensor = TensorRef::from_array_view(([batch, 3, ph, pw], scratch.input_f32.as_slice()))?;
     checkpoint()?;
 
     let outputs = session.run(ort::inputs!["input" => tensor])?;
@@ -845,7 +872,7 @@ pub(crate) fn run_into(
 
 pub fn run(input: &Image, session: &mut Session, native: u32) -> Result<Image> {
     let mut scratch = InferenceScratch::default();
-    let (w, h) = run_into(input, session, native, &mut scratch)?;
+    let (w, h) = run_into(None, input, session, native, &mut scratch)?;
     Ok(Image {
         w,
         h,
@@ -929,7 +956,7 @@ mod tests {
     fn trt_cache_prunes_bounds_purges_prefix_and_rejects_symlinks() {
         let root = tempfile::tempdir().unwrap();
         let cache = root.path().join("trt-cache");
-        assert_eq!(prepare_trt_cache_in(&cache, false), Some(cache.clone()));
+        assert_eq!(prepare_model_cache(&cache, false), Some(cache.clone()));
 
         let a = cache.join("px_ort1232_a.engine");
         let b = cache.join("px_ort1232_b.engine");
@@ -954,7 +981,7 @@ mod tests {
         {
             let link = root.path().join("link-cache");
             std::os::unix::fs::symlink(&cache, &link).unwrap();
-            assert_eq!(prepare_trt_cache_in(&link, false), None);
+            assert_eq!(prepare_model_cache(&link, false), None);
         }
     }
 }

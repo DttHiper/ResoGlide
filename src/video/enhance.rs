@@ -1,20 +1,6 @@
-//! Streaming AI video enhancement engine (M4.2).
-//!
-//! Connects ResoGlide's bounded subprocess video decoder/encoder (`src/video/`)
-//! directly to the shared Real-ESRGAN `still::Runner` without duplicating model
-//! verification, provider selection, tiling, FP32 inference or fallback logic.
-//!
-//! Scope guarantees in M4.2:
-//! - Reuses a single initialized ONNX Runtime session across all frames of a video.
-//! - Streams 1 frame in flight with reusable tile, tensor and frame scratch buffers.
-//! - Supports all verified Real-ESRGAN models (`anime`, `x2plus`, `x4plus`),
-//!   2x/4x scaling, aspect-ratio-preserving custom resolutions and optional denoising.
-//! - Explicitly rejects audio-bearing and VFR/unknown-rate inputs rather than
-//!   silently dropping audio or altering timing (audio muxing and VFR preservation
-//!   belong to M4.3).
-//! - Interrupts blocked decoder/encoder pipes on cancellation, never treats user
-//!   cancellation as a provider failure, and restarts cleanly from frame 0 on
-//!   provider fallback while cleaning up partial temporary files.
+//! Streaming inference with bounded RGB buffers. RealBasicVSR consumes
+//! overlapping triplets and emits one centre frame at its original timestamp.
+//! The desktop uses the checkpointed path for all video exports.
 
 use crate::{
     Denoise, resolution, still,
@@ -520,10 +506,110 @@ pub fn resolve_encoding_profile(
         .baseline_profile(container, options.prefer_lgpl)
 }
 
-/// Streaming [`FrameProcessor`] backed by a live, already-initialized
-/// Real-ESRGAN `still::Engine` session. Reuses intermediate frame buffers across
-/// frames and never reloads or revalidates the model per frame.
-pub(crate) struct RealEsrganFrameProcessor<'a> {
+/// A single-frame source can use the same loop without decoding ahead.
+/// Temporal inference retains one previous frame and one lookahead frame.
+pub(super) struct FrameWindow {
+    temporal: bool,
+    previous: Option<Vec<u8>>,
+    pending: Option<VideoFrame>,
+    reuse: Vec<u8>,
+    ended: bool,
+    last_static: bool,
+}
+
+impl FrameWindow {
+    pub(super) fn new(processor: &UpscaleProcessor<'_>, boundary: Option<VideoFrame>) -> Self {
+        let temporal = processor.engine.temporal;
+        Self {
+            temporal,
+            previous: boundary.filter(|_| temporal).map(|f| f.data),
+            pending: None,
+            reuse: Vec::new(),
+            ended: false,
+            last_static: false,
+        }
+    }
+
+    pub(super) fn read(
+        &mut self,
+        source: &mut dyn FrameSource,
+    ) -> Result<Option<VideoFrame>, VideoError> {
+        if self.ended {
+            return Ok(None);
+        }
+        let current = match self.pending.take() {
+            Some(frame) => Some(frame),
+            None => source.next_frame_into(&mut self.reuse)?,
+        };
+        if self.temporal && current.is_some() {
+            self.pending = source.next_frame_into(&mut self.reuse)?;
+            self.ended = self.pending.is_none();
+        }
+        Ok(current)
+    }
+
+    // Two overlapping static windows have identical model inputs. Compare
+    // original bytes before scene-cut substitution, never just the centre.
+    fn repeated(&mut self, rgb: &[u8]) -> bool {
+        let still = self.temporal
+            && self.previous.as_deref().is_none_or(|left| left == rgb)
+            && self.pending.as_ref().is_none_or(|right| right.data == rgb);
+        std::mem::replace(&mut self.last_static, still) && still
+    }
+
+    pub(super) fn process(
+        &mut self,
+        processor: &mut UpscaleProcessor<'_>,
+        frame: &VideoFrame,
+        report: &mut dyn FnMut(u32, u32, &str),
+    ) -> Result<(VideoFrame, bool), VideoError> {
+        check_cancelled()?;
+        if self.repeated(&frame.data) {
+            // The encoder borrows RGB and returns its allocation unmodified.
+            let output = if processor.output_format == processor.scaled_format {
+                &mut processor.upscaled_buf
+            } else {
+                &mut processor.resized_buf
+            };
+            if !output.is_empty() {
+                let tiles = crate::tile_count(frame.format.width, frame.format.height);
+                report(tiles, tiles, processor.engine.provider());
+                check_cancelled()?;
+                return VideoFrame::new(
+                    processor.output_format,
+                    frame.timestamp,
+                    std::mem::take(output),
+                )
+                .map(|f| (f, true));
+            }
+        }
+        let rgb = frame.data.as_slice();
+        let neighbours = self.temporal.then(|| {
+            [
+                self.previous.as_deref(),
+                self.pending.as_ref().map(|f| f.data.as_slice()),
+            ]
+            .map(|other| {
+                other
+                    .filter(|bytes| !super::rife::is_scene_cut_or_identical(rgb, bytes))
+                    .unwrap_or(rgb)
+            })
+        });
+        processor
+            .process_window(frame, neighbours, report)
+            .map(|f| (f, false))
+    }
+
+    pub(super) fn recycle(&mut self, data: Vec<u8>) {
+        self.reuse = if self.temporal {
+            self.previous.replace(data).unwrap_or_default()
+        } else {
+            data
+        };
+    }
+}
+
+pub(crate) struct UpscaleProcessor<'a> {
     engine: &'a mut still::Engine,
     scale: u32,
     denoise: Denoise,
@@ -534,7 +620,7 @@ pub(crate) struct RealEsrganFrameProcessor<'a> {
     last_inference_error: Option<Box<dyn std::error::Error>>,
 }
 
-impl<'a> RealEsrganFrameProcessor<'a> {
+impl<'a> UpscaleProcessor<'a> {
     pub(crate) fn new(
         engine: &'a mut still::Engine,
         scale: u32,
@@ -571,11 +657,25 @@ impl<'a> RealEsrganFrameProcessor<'a> {
         frame: &VideoFrame,
         on_tile: &mut dyn FnMut(u32, u32, &str),
     ) -> Result<VideoFrame, VideoError> {
+        let neighbours = self.engine.temporal.then_some([frame.data.as_slice(); 2]);
+        self.process_window(frame, neighbours, on_tile)
+    }
+
+    fn process_window(
+        &mut self,
+        frame: &VideoFrame,
+        neighbours: Option<[&[u8]; 2]>,
+        on_tile: &mut dyn FnMut(u32, u32, &str),
+    ) -> Result<VideoFrame, VideoError> {
         check_cancelled()?;
+        if neighbours.is_some_and(|pair| pair.iter().any(|rgb| rgb.len() != frame.data.len())) {
+            return Err(VideoError::FrameContract("Invalid temporal context".into()));
+        }
         let ts = frame.timestamp;
         let in_dims = (frame.format.width, frame.format.height);
 
         let scaled_dims = match self.engine.frame_rgb_into(
+            neighbours,
             &frame.data,
             in_dims,
             self.scale,
@@ -596,7 +696,7 @@ impl<'a> RealEsrganFrameProcessor<'a> {
 
         if scaled_dims != (self.scaled_format.width, self.scaled_format.height) {
             return Err(VideoError::FrameContract(format!(
-                "Real-ESRGAN produced {}x{}, expected {}x{}",
+                "Video model produced {}x{}, expected {}x{}",
                 scaled_dims.0, scaled_dims.1, self.scaled_format.width, self.scaled_format.height
             )));
         }
@@ -629,7 +729,7 @@ impl<'a> RealEsrganFrameProcessor<'a> {
     }
 }
 
-impl FrameProcessor for RealEsrganFrameProcessor<'_> {
+impl FrameProcessor for UpscaleProcessor<'_> {
     fn output_format(&self, input: FrameFormat) -> Result<FrameFormat, VideoError> {
         let expected_w = input
             .width
@@ -664,7 +764,7 @@ struct AttemptOutcome {
 }
 
 /// Enhances a silent constant-frame-rate video using ResoGlide's shared
-/// Real-ESRGAN [`still::Runner`], streaming 1 frame in flight through
+/// [`still::Runner`], streaming through
 /// [`FfmpegFrameDecoder`] and [`FfmpegFrameEncoder`].
 pub fn enhance_video<F>(
     runtime: &FfmpegRuntime,
@@ -1007,7 +1107,7 @@ where
     })
 }
 
-/// Runs one streaming attempt (`FrameSource -> RealEsrganFrameProcessor -> FrameSink`)
+/// Runs one streaming attempt (`FrameSource -> UpscaleProcessor -> FrameSink`)
 /// on a single initialized `still::Engine`. On an inference `still::Failure`,
 /// drops both `source` and `sink` (reaping subprocesses and removing partial
 /// temporary files) and returns the original `Failure` so `Runner` can retry
@@ -1040,8 +1140,7 @@ where
     let mut current_fps: Option<f64> = None;
     let mut current_eta: Option<f64> = None;
 
-    let mut processor =
-        RealEsrganFrameProcessor::new(engine, scale, denoise, scaled_format, output_format);
+    let mut processor = UpscaleProcessor::new(engine, scale, denoise, scaled_format, output_format);
 
     let expected_out = processor
         .output_format(source.format())
@@ -1058,13 +1157,10 @@ where
         ))));
     }
 
-    let mut input_buf = Vec::new();
-    while let Some(input_frame) = source
-        .next_frame_into(&mut input_buf)
-        .map_err(box_video_err)?
-    {
+    let mut window = FrameWindow::new(&processor, None);
+    while let Some(input_frame) = window.read(source.as_mut()).map_err(box_video_err)? {
         check_cancelled().map_err(box_video_err)?;
-        let out_frame = {
+        let (out_frame, _) = {
             let mut on_tile = |tile_done: u32, tile_total: u32, prov: &str| {
                 last_provider.clear();
                 last_provider.push_str(prov);
@@ -1080,7 +1176,7 @@ where
                     last_timestamp,
                 ));
             };
-            match processor.process_frame_ref(&input_frame, &mut on_tile) {
+            match window.process(&mut processor, &input_frame, &mut on_tile) {
                 Ok(f) => f,
                 Err(VideoError::Inference(_)) => {
                     if let Some(orig) = processor.take_inference_error() {
@@ -1107,7 +1203,7 @@ where
         }
 
         frame_tap(&input_frame, &out_frame);
-        input_buf = input_frame.data;
+        window.recycle(input_frame.data);
         sink.write_frame(&out_frame).map_err(box_video_err)?;
 
         let ts = out_frame.timestamp;
@@ -1331,6 +1427,33 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn static_reuse_requires_identical_context_and_a_completed_window() {
+        let mut window = FrameWindow {
+            temporal: true,
+            previous: None,
+            pending: None,
+            reuse: Vec::new(),
+            ended: false,
+            last_static: false,
+        };
+        let a = vec![12, 23, 34];
+        let b = vec![12, 23, 35];
+        assert!(!window.repeated(&a));
+        window.recycle(a.clone());
+        assert!(window.repeated(&a));
+        let ts = FrameTimestamp::from_pts(0, Some(0), Rational::new(1, 30).unwrap(), Some(1));
+        window.pending = Some(VideoFrame::new(FrameFormat::rgb24(1, 1), ts, b.clone()).unwrap());
+        assert!(!window.repeated(&a));
+        window.pending = None;
+        assert!(!window.repeated(&b));
+        window.recycle(b.clone());
+        assert!(!window.repeated(&b));
+        assert!(window.repeated(&b));
+        window.temporal = false;
+        assert!(!window.repeated(&b));
     }
 
     #[test]
@@ -1659,7 +1782,7 @@ mod tests {
                     let mut source: Box<dyn FrameSource> = Box::new(decoder);
                     let mut sink: Box<dyn FrameSink> = Box::new(encoder);
                     let mut processor =
-                        RealEsrganFrameProcessor::new(engine, 2, Denoise::Off, out_fmt, out_fmt);
+                        UpscaleProcessor::new(engine, 2, Denoise::Off, out_fmt, out_fmt);
 
                     while let Some(frame) = source.next_frame().map_err(box_video_err)? {
                         if inject_fail && frames_seen == 2 {
@@ -1874,7 +1997,7 @@ mod tests {
                     let mut source: Box<dyn FrameSource> = Box::new(decoder);
                     let mut sink: Box<dyn FrameSink> = Box::new(encoder);
                     let mut processor =
-                        RealEsrganFrameProcessor::new(engine, 2, Denoise::Off, out_fmt, out_fmt);
+                        UpscaleProcessor::new(engine, 2, Denoise::Off, out_fmt, out_fmt);
 
                     while let Some(frame) = source.next_frame().map_err(box_video_err)? {
                         if inject_fail && frames_seen == 2 {
