@@ -88,13 +88,19 @@ ResoGlide ekran kartını, sürücüyü, kurulu CUDA kitaplıklarını (12.8 ve 
 
 Değişikliğin geçerli olması için ResoGlide’ı kapatıp yeniden açın. Geri dönmek için Windows’ta **DirectML’e geç**, Linux’ta **Varsayılan CPU’ya dön** seçeneğine tıklayın. ResoGlide doğrulanmış CUDA dosyalarını çevrimdışı kullanım için saklar.
 
+### NVIDIA, AMD ve Intel ekran kartlarında RealBasicVSR
+
+Video kareleri toplamda en az 24 parçaya bölündüğünde **Otomatik** ve **GPU + CPU** seçenekleri, seçilen ekran kartında farklı ayarları karşılaştırabilir. CUDA, desteklenen NVIDIA hassasiyet modlarını sınar. DirectML farklı bir grafik optimizasyon düzeyini, MIGraphX ek çekirdek ayarlarını, OpenVINO ise OpenCL hız sınırlamasını kaldırmayı dener. Bu son üç seçenek FP32’yi korur. Kullanılabilir seçenekler kurulu çalışma zamanına ve sürücüye bağlıdır.
+
+İlk işlem daha uzun sürebilir. ResoGlide cihazda üç hareketli test dizisi oluşturur. Bir ayarın seçilmesi için ortanca işlem süresi en az %10 kısalmalıdır. Her örnekte varsayılan çıktıya göre 8 bitlik kanal farkı en fazla 1, RMS farkı en fazla 0,25 olabilir. Yeni oturum aynı örnek sonuçlarını ve gereken hız kazancını sağlayamazsa ResoGlide varsayılan ayarlarla yeniden dener. Bu kontroller her videoda piksel eşitliğini veya hız artışını garanti etmez.
+
 ### NVIDIA ekran kartlarında otomatik hassasiyet seçimi
 
 CUDA etkinken **Otomatik** ve **GPU + CPU** seçenekleri, uyumlu kartlarda TF32’yi deneyebilir. Bilgisayarınızda uyumlu bir TensorRT 10 kurulumu varsa ResoGlide, TensorRT’yi önce FP16 kapalıyken, destekleniyorsa ardından FP16 açıkken sınar. Karşılaştırmada aynı doğrulanmış FP32 modellerini ve yerel test desenlerini kullanır. Ek indirme gerekmez.
 
 Özellikle TensorRT ilk kez hazırlanırken büyük bir görseli büyütmek veya RIFE ile ara kare üretmek daha uzun sürebilir. ResoGlide her modeli ayrı ölçer ve siz uygulamayı kapatana kadar sonucu hatırlar. Küçük işler için ölçüm başlatmaz. RIFE için uygun her kare boyutunu kenar dolgusu eklendikten sonra ayrı değerlendirir.
 
-Bir modun seçilmesi için tutarlı ölçümlerde ortanca işlem süresinin CUDA FP32’ye göre en az %10 kısalması gerekir. Her örnekte 8 bitlik renk kanallarında en büyük fark 2’yi, karesel ortalama hata (RMS) 0,5’i geçemez. Sonuç belirsizse FP32 korunur. Seçilen mod çalışmazsa ResoGlide diğer seçeneklere geçmeden önce CUDA FP32 ile yeniden dener. Örneklerle yapılan karşılaştırma her dosyada aynı pikselleri veya hız artışını garanti etmez.
+Bir modun seçilmesi için tutarlı ölçümlerde ortanca işlem süresinin CUDA FP32’ye göre en az %10 kısalması gerekir. Görseller ve RIFE için her örnekte 8 bitlik renk kanallarında en büyük fark 2’yi, karesel ortalama hata (RMS) 0,5’i geçemez. Sonuç belirsizse FP32 korunur. Seçilen mod çalışmazsa ResoGlide diğer seçeneklere geçmeden önce CUDA FP32 ile yeniden dener. Örneklerle yapılan karşılaştırma her dosyada aynı pikselleri veya hız artışını garanti etmez.
 
 ## Hızlı başlangıç (geliştirme)
 

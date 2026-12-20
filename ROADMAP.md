@@ -2,6 +2,10 @@
 
 Official targets are **macOS Apple Silicon (arm64)**, **Windows x64**, and **Linux x64**.
 
+## v1.3.1
+
+- Calibrate RealBasicVSR on supported NVIDIA, AMD and Intel GPUs using local motion samples, and reduce copying when preparing adjacent frames.
+
 ## v1.3.0
 
 - Use RealBasicVSR for video upscaling and RIFE for frame rate increases. Accelerate video on Apple Silicon with fixed-shape Core ML sessions and reuse results for identical consecutive frame windows.

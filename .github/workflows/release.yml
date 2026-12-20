@@ -9,7 +9,7 @@ on:
       tag:
         description: Existing release tag (select the same tag as the workflow ref)
         required: true
-        default: v1.3.0
+        default: v1.3.1
 
 permissions:
   contents: read
@@ -108,17 +108,17 @@ jobs:
           echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
 
           cat > release-notes.md <<'EOF'
-          ## Video upscaling with RealBasicVSR
+          ## RealBasicVSR GPU tuning
 
-          - RealBasicVSR uses neighbouring frames for 2× and 4× video upscaling. RIFE v4.25 Lite handles frame rate increases. Image and animation models are unchanged.
-          - Download or import the required models in Manage models. Combined jobs require both models. Video jobs saved with older methods cannot resume. Start a new job from the original file.
-          - Apple Silicon uses Core ML when available. Identical consecutive frame windows reuse the previous result. High resolutions and CPU processing can still take considerable time.
+          - For larger video jobs, ResoGlide tests settings on the selected GPU. Supported options include CUDA TF32 and TensorRT on NVIDIA, DirectML on Windows, MIGraphX on AMD and OpenVINO on Intel.
+          - Local motion samples must show at least 10% lower median inference time within strict image quality limits. ResoGlide retries the default settings if validation fails. The first job may take longer. Results vary by hardware and video.
+          - Preparing adjacent frames now requires less memory copying. No additional model download is needed.
 
-          ## RealBasicVSR ile video büyütme
+          ## RealBasicVSR için ekran kartı optimizasyonları
 
-          - RealBasicVSR videoları 2× ve 4× büyütürken komşu kareleri kullanır. Kare hızını RIFE v4.25 Lite artırır. Görsel ve animasyon modelleri değişmedi.
-          - Gerekli modelleri Modelleri yönet ekranından indirin veya içe aktarın. İki işlemi birlikte yapmak için iki model de gerekir. Eski yöntemlerle kaydedilmiş video işlerine devam edilemez. Özgün dosyadan yeni bir işlem başlatın.
-          - Apple Silicon üzerinde kullanılabildiğinde Core ML devreye girer. Ardışık kare grupları birebir aynıysa önceki sonuç kullanılır. Yüksek çözünürlüklerde veya CPU ile işlem uzun sürebilir.
+          - ResoGlide büyük video işlerinde seçilen ekran kartının ayarlarını sınar. Uyumlu sistemlerde NVIDIA için CUDA TF32 ve TensorRT, Windows’ta DirectML, AMD için MIGraphX ve Intel için OpenVINO seçeneklerini değerlendirir.
+          - Cihazda oluşturulan hareketli örneklerde görüntü kalitesi sınırları korunmalı ve ortanca model işlem süresi en az %10 kısalmalıdır. Doğrulama başarısız olursa varsayılan ayarlar yeniden denenir. İlk işlem daha uzun sürebilir. Sonuçlar donanıma ve videoya göre değişir.
+          - Komşu kareler hazırlanırken bellekte daha az veri kopyalanır. Yeni bir model indirmeniz gerekmez.
 
           ## Downloads · İndirme
 
@@ -129,7 +129,7 @@ jobs:
           | Debian / Ubuntu x64 | `ResoGlide-Linux-x64.deb` |
           | Fedora / RHEL x64 | `ResoGlide-Linux-x64.rpm` |
 
-          [Installation and GPU setup](https://github.com/DttHiper/ResoGlide/blob/v1.3.0/README.md) · [Kurulum ve GPU ayarları](https://github.com/DttHiper/ResoGlide/blob/v1.3.0/README.tr.md)
+          [Installation and GPU setup](https://github.com/DttHiper/ResoGlide/blob/v1.3.1/README.md) · [Kurulum ve GPU ayarları](https://github.com/DttHiper/ResoGlide/blob/v1.3.1/README.tr.md)
 
           ### SHA-256
 
@@ -158,6 +158,11 @@ jobs:
             release-assets/ResoGlide.app.tar.gz
             release-assets/latest.json
           )
+          for asset in "${ASSETS[@]}"; do
+            size=$(stat -c %s "$asset")
+            digest=$(sha256sum "$asset")
+            echo "Release asset ${asset##*/} $size ${digest%% *}"
+          done
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             # Preserve an existing draft until its installer checks are complete.
             gh release upload "$RELEASE_TAG" "${ASSETS[@]}" --clobber

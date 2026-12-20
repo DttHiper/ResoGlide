@@ -252,16 +252,25 @@ pub(crate) fn migraphx_cache_file(
     hip_ver: i32,
     device: i32,
     vram_mib: u32,
+    shape: precision::Shape,
+    tuned: bool,
 ) -> String {
     let digest = format!("{:x}", Sha256::digest(bytes));
     let hash16 = &digest[..16];
     format!(
-        "px_ort1232_hip{hip_ver}_g{device}_{vram_mib}m_{hash16}_fp32_1x3x{0}x{0}.mxr",
-        crate::tiles::WINDOW
+        "px_ort1232_hip{hip_ver}_g{device}_{vram_mib}m_{hash16}_fp32_{}{}.mxr",
+        shape.profile(),
+        if tuned { "_tuned" } else { "" }
     )
 }
 
-pub(crate) fn invalidate_migraphx_cache(bytes: &[u8], device: i32, vram_mib: u32) {
+pub(crate) fn invalidate_migraphx_cache(
+    bytes: &[u8],
+    device: i32,
+    vram_mib: u32,
+    shape: precision::Shape,
+    tuned: bool,
+) {
     let Some(dir) = crate::still::migraphx_cache_dir() else {
         return;
     };
@@ -270,6 +279,8 @@ pub(crate) fn invalidate_migraphx_cache(bytes: &[u8], device: i32, vram_mib: u32
         crate::provider::capabilities().hip_runtime(),
         device,
         vram_mib,
+        shape,
+        tuned,
     );
     let path = dir.join(name);
     if path
@@ -339,6 +350,7 @@ fn append_openvino_plugin_ep(
     plugin_path: &Path,
     gpu_index: u32,
     fixed: bool,
+    throttle: bool,
     cache_dir: Option<&Path>,
 ) -> Result<()> {
     use ort::AsPointer;
@@ -430,7 +442,7 @@ fn append_openvino_plugin_ep(
         (CString::new("num_streams")?, CString::new("1")?),
         (
             CString::new("enable_opencl_throttling")?,
-            CString::new("true")?,
+            CString::new(if throttle { "true" } else { "false" })?,
         ),
         (
             CString::new("disable_dynamic_shapes")?,
@@ -465,6 +477,7 @@ fn append_openvino_plugin_ep(
     _plugin_path: &Path,
     _gpu_index: u32,
     _fixed: bool,
+    _throttle: bool,
     _cache_dir: Option<&Path>,
 ) -> Result<()> {
     Err("OpenVINO plugin execution provider unsupported on this target".into())
@@ -501,6 +514,7 @@ fn append_migraphx(
     device_id: i32,
     save: Option<&std::ffi::CStr>,
     load: Option<&std::ffi::CStr>,
+    exhaustive_tune: bool,
 ) -> Result<()> {
     use ort::AsPointer;
     use std::{ffi::CStr, ptr};
@@ -515,7 +529,7 @@ fn append_migraphx(
         save_path: save.map_or(ptr::null(), CStr::as_ptr),
         load: load.is_some().into(),
         load_path: load.map_or(ptr::null(), CStr::as_ptr),
-        exhaustive_tune: false,
+        exhaustive_tune,
         mem_limit: usize::MAX,
         arena_strategy: 0,
     };
@@ -540,6 +554,16 @@ pub(crate) fn build_for_shape(
     dir: &Path,
     input: precision::Shape,
 ) -> Result<Session> {
+    build_profile(bytes, config, dir, input, false)
+}
+
+pub(crate) fn build_profile(
+    bytes: &[u8],
+    config: Config,
+    dir: &Path,
+    input: precision::Shape,
+    tuned: bool,
+) -> Result<Session> {
     let avail = std::thread::available_parallelism().map_or(3, |n| n.get());
     let intra_threads = match config {
         Config::Cpu => (avail / 2).clamp(2, 6).min(avail),
@@ -559,9 +583,9 @@ pub(crate) fn build_for_shape(
             | Config::OpenVino { fixed: true, .. }
     ) {
         // Fix symbolic axes before partitioning. RIFE uses the padded frame shape.
-        let [_, _, height, width] = input.dims();
+        let [batch, _, height, width] = input.dims();
         builder = builder
-            .with_dimension_override("batch", 1)?
+            .with_dimension_override("batch", batch as i64)?
             .with_dimension_override("width", width as i64)?
             .with_dimension_override("height", height as i64)?;
     }
@@ -594,6 +618,13 @@ pub(crate) fn build_for_shape(
                 builder.with_execution_providers([build_cuda_ep(device, mem_limit_mib, tf32)])?;
         }
         Config::DirectMl { device, .. } => {
+            // Compare the default graph with basic rewrites only. This gives
+            // DirectML a chance to fuse the original operators itself.
+            if tuned {
+                builder = builder.with_optimization_level(
+                    ort::session::builder::GraphOptimizationLevel::Level1,
+                )?;
+            }
             // DirectML strictly requires sequential execution and disabled memory pattern optimization.
             builder = builder
                 .with_parallel_execution(false)?
@@ -619,6 +650,8 @@ pub(crate) fn build_for_shape(
                     crate::provider::capabilities().hip_runtime(),
                     device,
                     vram_mib,
+                    input,
+                    tuned,
                 ));
                 if let Some(file_str) = file.to_str() {
                     if file
@@ -633,7 +666,13 @@ pub(crate) fn build_for_shape(
                     active_migraphx_file = Some(file);
                 }
             }
-            append_migraphx(&mut builder, device, save.as_deref(), load.as_deref())?;
+            append_migraphx(
+                &mut builder,
+                device,
+                save.as_deref(),
+                load.as_deref(),
+                tuned,
+            )?;
         }
         Config::OpenVino {
             gpu_index,
@@ -654,6 +693,7 @@ pub(crate) fn build_for_shape(
                     plugin_path,
                     gpu_index,
                     fixed,
+                    !tuned,
                     cache_dir.as_deref(),
                 )?;
             } else {
@@ -662,7 +702,7 @@ pub(crate) fn build_for_shape(
                     .with_device_type(format!("GPU.{gpu_index}"))
                     .with_precision("FP32")
                     .with_num_streams(1)
-                    .with_opencl_throttling(true)
+                    .with_opencl_throttling(!tuned)
                     .with_dynamic_shapes(!fixed);
                 if let Some(cache_str) = cache_dir.as_deref().and_then(|d| d.to_str()) {
                     ov = ov.with_cache_dir(cache_str);
@@ -774,8 +814,12 @@ pub(crate) fn run_into(
         .unwrap_or((w, h));
     let plane = pw * ph;
     let total = plane * 3;
-    scratch.input_f32.resize(total, 0.0);
-    let (r_in, gb_in) = scratch.input_f32.split_at_mut(plane);
+    // Write the centre directly into its final plane. Keep all three
+    // planes allocated across tiles instead of clearing and copying them.
+    let batch = if neighbours.is_some() { 3 } else { 1 };
+    scratch.input_f32.resize(total * batch, 0.0);
+    let centre = if batch == 3 { total } else { 0 };
+    let (r_in, gb_in) = scratch.input_f32[centre..centre + total].split_at_mut(plane);
     let (g_in, b_in) = gb_in.split_at_mut(plane);
     if pw == w && ph == h {
         for (i, p) in input.rgb.as_chunks::<3>().0.iter().enumerate() {
@@ -796,9 +840,7 @@ pub(crate) fn run_into(
             }
         }
     }
-    let batch = if let Some(context) = neighbours {
-        scratch.input_f32.resize(total * 3, 0.);
-        scratch.input_f32.copy_within(..total, total);
+    if let Some(context) = neighbours {
         let (left, top) = context.origin;
         for (frame, base) in context.frames.into_iter().zip([0, total * 2]) {
             for y in 0..ph {
@@ -812,10 +854,7 @@ pub(crate) fn run_into(
                 }
             }
         }
-        3
-    } else {
-        1
-    };
+    }
     let tensor = TensorRef::from_array_view(([batch, 3, ph, pw], scratch.input_f32.as_slice()))?;
     checkpoint()?;
 
@@ -904,12 +943,19 @@ mod tests {
 
     #[test]
     fn migraphx_cache_file_tracks_configuration_changes() {
-        let base = migraphx_cache_file(b"model-a", 70253150, 0, 24576);
-        assert_ne!(base, migraphx_cache_file(b"model-b", 70253150, 0, 24576));
-        assert_ne!(base, migraphx_cache_file(b"model-a", 60400000, 0, 24576));
-        assert_ne!(base, migraphx_cache_file(b"model-a", 70253150, 1, 24576));
-        assert_ne!(base, migraphx_cache_file(b"model-a", 70253150, 0, 16384));
-        assert!(base.ends_with("_fp32_1x3x140x140.mxr"));
+        use precision::Shape::{Tile, Triplet};
+        let name = |shape, tuned| migraphx_cache_file(b"model-a", 70253150, 0, 24576, shape, tuned);
+        let base = name(Tile, false);
+        assert_ne!(base, name(Triplet, false));
+        assert_ne!(name(Triplet, false), name(Triplet, true));
+        for (bytes, hip, id, vram) in [
+            (b"model-b", 70253150, 0, 24576),
+            (b"model-a", 60400000, 0, 24576),
+            (b"model-a", 70253150, 1, 24576),
+            (b"model-a", 70253150, 0, 16384),
+        ] {
+            assert_ne!(base, migraphx_cache_file(bytes, hip, id, vram, Tile, false));
+        }
     }
 
     #[test]

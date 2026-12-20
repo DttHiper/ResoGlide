@@ -88,13 +88,19 @@ ResoGlide checks the GPU, driver, installed CUDA libraries (12.8 or later in the
 
 Quit and reopen ResoGlide to apply your selection. To switch back, select **Switch to DirectML** on Windows or **Restore default CPU** on Linux. ResoGlide keeps the verified CUDA files for offline use.
 
+### RealBasicVSR on NVIDIA, AMD and Intel GPUs
+
+For video jobs with at least 24 tiles across frames, **Automatic** and **GPU + CPU** can compare settings on the selected GPU. CUDA tests eligible NVIDIA precision modes. DirectML tests a different graph optimization level, MIGraphX tests additional kernel tuning and OpenVINO tests running without OpenCL throttling. These last three paths keep FP32. Availability depends on the installed runtime and driver.
+
+The first job can take longer. ResoGlide tests three local sequences of moving patterns. A setting must reduce median inference time by at least 10% and keep every sample within one 8-bit channel level of the default output, with RMS difference at most 0.25. A new accelerated session must reproduce those samples and the speed gain. Otherwise ResoGlide retries the default settings. These checks cannot guarantee identical pixels or faster exports on every clip.
+
 ### Automatic precision on NVIDIA GPUs
 
 With CUDA active, **Automatic** and **GPU + CPU** can test TF32 on compatible GPUs. If a compatible TensorRT 10 installation is already available, ResoGlide also tests TensorRT with FP16 off and, where supported, on. It uses the same verified FP32 models and local test patterns. No extra downloads are required.
 
 The first large upscale or RIFE interpolation can take longer, especially while TensorRT builds engines. ResoGlide measures each model separately and remembers the result until you quit. Small jobs skip calibration. RIFE checks each eligible padded frame size separately.
 
-A mode must cut median inference time by at least 10% against CUDA FP32 on stable samples. On each sample, the largest 8-bit channel difference must be at most 2 and the root mean square difference at most 0.5. Uncertain results keep FP32. If a selected mode fails, ResoGlide retries with CUDA FP32 before the usual fallbacks. The comparison cannot guarantee identical pixels or faster processing for every file.
+A mode must cut median inference time by at least 10% against CUDA FP32 on stable samples. For images and RIFE, the largest 8-bit channel difference must be at most 2 and the root mean square difference at most 0.5. Uncertain results keep FP32. If a selected mode fails, ResoGlide retries with CUDA FP32 before the usual fallbacks. The comparison cannot guarantee identical pixels or faster processing for every file.
 
 ## Quick start (development)
 

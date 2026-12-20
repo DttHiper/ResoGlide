@@ -832,6 +832,7 @@ impl Capabilities {
 
 #[derive(Clone)]
 pub(crate) struct Plan {
+    pub video_tuned: bool,
     pub config: Config,
     pub fallbacks: Vec<Config>,
     pub reason: String,
@@ -917,6 +918,7 @@ impl Plan {
         };
         Self {
             config,
+            video_tuned: false,
             fallbacks,
             reason,
         }
@@ -925,6 +927,7 @@ impl Plan {
     pub fn with_fallbacks(config: Config, fallbacks: Vec<Config>, reason: String) -> Self {
         Self {
             config,
+            video_tuned: false,
             fallbacks,
             reason,
         }
@@ -944,6 +947,7 @@ impl Plan {
             self.config.label(),
             error.chars().take(320).collect::<String>()
         ));
+        self.video_tuned = false;
         self.config = next;
         Some(status)
     }
@@ -954,6 +958,9 @@ impl Plan {
             self.config.label(),
             caps.diagnostics()
         );
+        if self.video_tuned {
+            info.push_str(" · calibrated video");
+        }
         let parts: Vec<_> = executed.split(" + ").collect();
         match self.config {
             Config::CoreMl { .. } if !parts.contains(&"CoreMLExecutionProvider") => {

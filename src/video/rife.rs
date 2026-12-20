@@ -285,7 +285,7 @@ fn open_session(
             |mut session| {
                 let evidence = precision::verify_engine(
                     model,
-                    plan.config,
+                    plan,
                     Shape::Rife {
                         width: pad_w,
                         height: pad_h,

@@ -1,4 +1,4 @@
-//! Local precision checks for NVIDIA execution providers.
+//! Local precision and accelerator checks for image and video models.
 use crate::{
     Result, checkpoint,
     hardware::NvidiaGpu,
@@ -17,17 +17,20 @@ enum Mode {
     Tf32,
     TensorRt,
     Fp16,
+    Tuned,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Shape {
     Tile,
+    Triplet,
     Rife { width: usize, height: usize },
 }
 
 impl Shape {
     pub(super) fn dims(self) -> [usize; 4] {
         match self {
+            Self::Triplet => [3, 3, 160, 160],
             Self::Tile => [
                 1,
                 3,
@@ -39,8 +42,8 @@ impl Shape {
     }
 
     pub(super) fn profile(self) -> String {
-        let [_, channels, h, w] = self.dims();
-        format!("1x{channels}x{h}x{w}")
+        let [batch, channels, h, w] = self.dims();
+        format!("{batch}x{channels}x{h}x{w}")
     }
 }
 
@@ -72,19 +75,26 @@ fn candidates(gpu: &NvidiaGpu, trt: bool, shape: Shape) -> Vec<Mode> {
 }
 
 // Bound isolated errors as well as the RMS over each 8-bit RGB sample.
-fn close(reference: &[u8], pixels: &[u8]) -> bool {
+fn close(shape: Shape, reference: &[u8], pixels: &[u8]) -> bool {
     if reference.is_empty() || reference.len() != pixels.len() {
         return false;
     }
+    // Bound per-channel changes more tightly in motion, where errors
+    // can be visible as flicker even on a small region.
+    let (peak, weight) = if shape == Shape::Triplet {
+        (1, 16)
+    } else {
+        (2, 4)
+    };
     let mut squared = 0u64;
     for (&a, &b) in reference.iter().zip(pixels) {
         let delta = u64::from(a.abs_diff(b));
-        if delta > 2 {
+        if delta > peak {
             return false;
         }
         squared += delta * delta;
     }
-    squared * 4 <= pixels.len() as u64
+    squared * weight <= pixels.len() as u64
 }
 
 fn latency(mut samples: [Duration; 3]) -> Option<Duration> {
@@ -97,8 +107,19 @@ fn faster(reference: Duration, candidate: Duration) -> bool {
     candidate.as_nanos() * 10 <= reference.as_nanos() * 9
 }
 
+fn video_provider(config: Config, providers: &str) -> bool {
+    let required = match config {
+        Config::DirectMl { .. } => "DmlExecutionProvider",
+        Config::MiGraphX { .. } => "MIGraphXExecutionProvider",
+        Config::OpenVino { .. } => "OpenVINOExecutionProvider",
+        _ => return false,
+    };
+    providers.split(" + ").any(|p| p == required)
+}
+
 fn executed(mode: Mode, providers: &str) -> bool {
     let required = match mode {
+        Mode::Tuned => return false,
         Mode::Full | Mode::Tf32 => "CUDAExecutionProvider",
         Mode::TensorRt | Mode::Fp16 => "TensorrtExecutionProvider",
     };
@@ -144,33 +165,37 @@ impl Decision {
 
 pub(crate) fn verify_engine(
     model: &models::Verified,
-    config: Config,
+    plan: &Plan,
     shape: Shape,
     session: &mut ort::session::Session,
 ) -> Result<Option<String>> {
-    let Config::TensorRt { device, fp16, .. } = config else {
-        return Ok(None);
+    let config = plan.config;
+    let mode = match config {
+        Config::TensorRt { fp16: true, .. } => Mode::Fp16,
+        Config::TensorRt { .. } => Mode::TensorRt,
+        Config::Cuda { tf32: true, .. } if shape == Shape::Triplet => Mode::Tf32,
+        _ if plan.video_tuned => Mode::Tuned,
+        _ => return Ok(None),
     };
-    let mode = if fp16 { Mode::Fp16 } else { Mode::TensorRt };
-    let key = Key {
-        hash: model.spec.hash,
-        device,
-        shape,
-    };
+    let key = Key::new(model, config, shape).ok_or("Invalid calibration provider")?;
     let approved = DECISIONS
         .lock()
         .ok()
         .and_then(|d| d.get(key))
-        .ok_or("Missing TensorRT calibration")?;
-    let (trial, executed) = benchmark(model, session, shape, mode)?;
+        .ok_or("Missing GPU calibration")?;
+    let (trial, executed) = benchmark(model, session, shape, mode, config)?;
     if !approved.accepts_engine(mode, &trial) {
-        return Err("TensorRT engine did not reproduce the validated samples or speed".into());
+        return Err("GPU session did not reproduce the validated samples or speed".into());
     }
     checkpoint()?;
     Ok(Some(executed))
 }
 
-fn choose(modes: &[Mode], mut measure: impl FnMut(Mode) -> Result<Trial>) -> Result<Decision> {
+fn choose(
+    shape: Shape,
+    modes: &[Mode],
+    mut measure: impl FnMut(Mode) -> Result<Trial>,
+) -> Result<Decision> {
     let mut attempt = |mode| {
         checkpoint()?;
         let result = measure(mode);
@@ -194,10 +219,10 @@ fn choose(modes: &[Mode], mut measure: impl FnMut(Mode) -> Result<Trial>) -> Res
                 .outputs
                 .iter()
                 .zip(&trial.outputs)
-                .all(|(a, b)| close(a, b))
+                .all(|(a, b)| close(shape, a, b))
         {
-            let pixels =
-                matches!(mode, Mode::TensorRt | Mode::Fp16).then(|| Decision::digest(&trial));
+            let pixels = (shape == Shape::Triplet || matches!(mode, Mode::TensorRt | Mode::Fp16))
+                .then(|| Decision::digest(&trial));
             best = (
                 Decision {
                     mode,
@@ -223,7 +248,13 @@ fn fill_sample(shape: Shape, sample: usize, input: &mut [f32]) {
         }
         for (y, row) in plane.chunks_exact_mut(w).enumerate() {
             for (x, p) in row.iter_mut().enumerate() {
-                let x = x.saturating_sub((c / 3) * (sample + 2));
+                let frame = c / 3;
+                let x = x.saturating_sub(frame * (sample + 2));
+                let y = if shape == Shape::Triplet && sample == 1 {
+                    y.saturating_sub(frame * 2)
+                } else {
+                    y
+                };
                 let value = match (c % 3 + sample) % 3 {
                     0 => x * 255 / (w - 1),
                     1 => ((x / (sample + 1) + y / 5) % 2) * 255,
@@ -243,8 +274,9 @@ pub(crate) fn valid_rgb(dims: &[i64], values: &[f32], width: usize, height: usiz
 
 fn measure(model: &models::Verified, config: Config, shape: Shape, mode: Mode) -> Result<Trial> {
     let dir = tempfile::tempdir()?;
-    let mut session = super::build_for_shape(&model.bytes, config, dir.path(), shape)?;
-    let result = benchmark(model, &mut session, shape, mode);
+    let mut session =
+        super::build_profile(&model.bytes, config, dir.path(), shape, mode == Mode::Tuned)?;
+    let result = benchmark(model, &mut session, shape, mode, config);
     if let Err(error) = &result
         && !crate::is_cancelled()
         && invalid_engine(&error.to_string())
@@ -270,11 +302,12 @@ fn benchmark(
     session: &mut ort::session::Session,
     shape: Shape,
     mode: Mode,
+    config: Config,
 ) -> Result<(Trial, String)> {
     let mut evidence = String::new();
-    let dims @ [_, channels, h, w] = shape.dims();
+    let dims @ [batch, channels, h, w] = shape.dims();
     let scale = model.spec.scale as usize;
-    let mut input = vec![0.; channels * h * w];
+    let mut input = vec![0.; batch * channels * h * w];
     let mut samples = [Duration::ZERO; 3];
     let mut outputs = Vec::with_capacity(samples.len());
     // Warm up once and stop profiling before timing. Default CPU outputs
@@ -295,7 +328,13 @@ fn benchmark(
         if step == 0 {
             drop(result);
             evidence = super::providers(session)?;
-            if !executed(mode, &evidence) {
+            let used = match config {
+                Config::DirectMl { .. } | Config::MiGraphX { .. } | Config::OpenVino { .. } => {
+                    video_provider(config, &evidence)
+                }
+                _ => executed(mode, &evidence),
+            };
+            if !used {
                 return Err("Accelerator not used for precision sample".into());
             }
         } else {
@@ -341,16 +380,25 @@ fn config_for(original: Config, mode: Mode, shape: Shape) -> Config {
     Config::Cuda {
         device,
         mem_limit_mib,
-        fixed: shape == Shape::Tile,
+        fixed: !matches!(shape, Shape::Rife { .. }),
         tf32: mode == Mode::Tf32,
     }
 }
 
 fn select_mode(plan: &mut Plan, mode: Mode, shape: Shape) {
+    if !matches!(plan.config, Config::Cuda { .. } | Config::TensorRt { .. }) {
+        plan.video_tuned = mode == Mode::Tuned;
+        if plan.video_tuned {
+            plan.fallbacks.insert(0, plan.config);
+        }
+        return;
+    }
     let full = config_for(plan.config, Mode::Full, shape);
     plan.config = config_for(plan.config, mode, shape);
     plan.fallbacks.retain(|&cfg| {
-        cfg != full && (shape == Shape::Tile || !matches!(cfg, Config::Cuda { fixed: true, .. }))
+        cfg != full
+            && (!matches!(shape, Shape::Rife { .. })
+                || !matches!(cfg, Config::Cuda { fixed: true, .. }))
     });
     if plan.config != full {
         plan.fallbacks.insert(0, full);
@@ -360,10 +408,44 @@ fn select_mode(plan: &mut Plan, mode: Mode, shape: Shape) {
 // Both the loaded runtime and hardware probe are immutable for this process.
 // Decisions never cross restarts, even when an engine remains cached on disk.
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum Adapter {
+    Nvidia(i32),
+    Native(Config),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Key {
     hash: &'static str,
-    device: i32,
+    device: Adapter,
     shape: Shape,
+}
+impl Key {
+    fn new(model: &models::Verified, config: Config, shape: Shape) -> Option<Self> {
+        let device = match config {
+            Config::TensorRt { device, .. }
+            | Config::Cuda {
+                device,
+                fixed: true,
+                ..
+            } => Adapter::Nvidia(device),
+            Config::Cuda { device, .. } if matches!(shape, Shape::Rife { .. }) => {
+                Adapter::Nvidia(device)
+            }
+            Config::DirectMl { fixed: true, .. }
+            | Config::MiGraphX { fixed: true, .. }
+            | Config::OpenVino { fixed: true, .. }
+                if shape == Shape::Triplet =>
+            {
+                Adapter::Native(config)
+            }
+            _ => return None,
+        };
+        Some(Self {
+            hash: model.spec.hash,
+            device,
+            shape,
+        })
+    }
 }
 
 #[derive(Default)]
@@ -393,21 +475,19 @@ pub(crate) fn prepare(
     shape: Shape,
     allow_probe: bool,
 ) -> Option<Calibration> {
-    let device = match plan.config {
-        Config::TensorRt { device, .. } => device,
-        Config::Cuda { device, fixed, .. } if fixed || shape != Shape::Tile => device,
-        _ => return None,
-    };
-    let key = Key {
-        hash: model.spec.hash,
-        device,
-        shape,
-    };
+    let key = Key::new(model, plan.config, shape)?;
     let cached = DECISIONS.lock().ok().and_then(|d| d.get(key));
     if let Some(decision) = cached {
         select_mode(plan, decision.mode, shape);
-    } else if allow_probe && let Some(gpu) = provider::capabilities().nvidia(device) {
-        let modes = candidates(gpu, matches!(plan.config, Config::TensorRt { .. }), shape);
+    } else if allow_probe {
+        let modes = match key.device {
+            Adapter::Native(_) => vec![Mode::Full, Mode::Tuned],
+            Adapter::Nvidia(device) => provider::capabilities()
+                .nvidia(device)
+                .map_or_else(Vec::new, |gpu| {
+                    candidates(gpu, matches!(plan.config, Config::TensorRt { .. }), shape)
+                }),
+        };
         if modes.len() > 1 {
             return Some(Calibration { key, modes });
         }
@@ -421,7 +501,7 @@ pub(crate) fn prepare(
 impl Calibration {
     pub(crate) fn run(self, model: &models::Verified, plan: &mut Plan) -> Result<()> {
         let shape = self.key.shape;
-        let decision = choose(&self.modes, |m| {
+        let decision = choose(shape, &self.modes, |m| {
             let cfg = config_for(plan.config, m, shape);
             measure(model, cfg, shape, m)
         })?;
@@ -442,31 +522,26 @@ pub(crate) fn confirms(config: Config, providers: &str) -> bool {
 }
 
 pub(crate) fn reject(model: &models::Verified, config: Config, shape: Shape, reason: &str) {
-    let device = match config {
-        Config::TensorRt {
-            device,
-            vram_mib,
-            fp16,
-        } => {
-            if invalid_engine(reason) {
-                super::invalidate_trt_cache(&model.bytes, device, vram_mib, shape, fp16);
-            }
-            device
-        }
-        Config::Cuda {
-            device, tf32: true, ..
-        } => device,
-        _ => return,
-    };
-    if let Ok(mut decisions) = DECISIONS.lock() {
-        decisions.save(
-            Key {
-                hash: model.spec.hash,
-                device,
-                shape,
-            },
-            Decision::full(),
-        );
+    if !matches!(
+        config,
+        Config::TensorRt { .. } | Config::Cuda { tf32: true, .. }
+    ) && shape != Shape::Triplet
+    {
+        return;
+    }
+    if let Config::TensorRt {
+        device,
+        vram_mib,
+        fp16,
+    } = config
+        && invalid_engine(reason)
+    {
+        super::invalidate_trt_cache(&model.bytes, device, vram_mib, shape, fp16);
+    }
+    if let Some(key) = Key::new(model, config, shape)
+        && let Ok(mut decisions) = DECISIONS.lock()
+    {
+        decisions.save(key, Decision::full());
     }
 }
 
@@ -510,15 +585,15 @@ mod tests {
         let base = [127; 100];
         let mut out = base;
         out[2] = 129;
-        assert!(close(&base, &out));
+        assert!(close(Shape::Tile, &base, &out));
         out[2] = 130;
-        assert!(!close(&base, &out));
+        assert!(!close(Shape::Tile, &base, &out));
         out[..25].fill(128);
-        assert!(close(&base, &out));
+        assert!(close(Shape::Tile, &base, &out));
         out[25] = 126;
-        assert!(!close(&base, &out));
-        assert!(!close(&base, &out[..99]));
-        assert!(!close(&[], &[]));
+        assert!(!close(Shape::Tile, &base, &out));
+        assert!(!close(Shape::Tile, &base, &out[..99]));
+        assert!(!close(Shape::Tile, &[], &[]));
     }
     #[test]
     fn require_repeatable_median_and_material_speedup() {
@@ -556,10 +631,11 @@ mod tests {
         let _guard = crate::CANCEL_LOCK.lock().unwrap();
         crate::reset();
         let modes = [Full, Tf32, TensorRt, Fp16];
-        let winner = choose(&modes, |mode| match mode {
+        let winner = choose(Shape::Tile, &modes, |mode| match mode {
             Full => trial(100, 30),
             Tf32 => trial(89, 30),
             TensorRt => trial(77, 30),
+            Tuned => unreachable!(),
             Fp16 => {
                 let mut result = trial(50, 30)?;
                 result.outputs[2][0] = 33;
@@ -569,7 +645,7 @@ mod tests {
         .unwrap();
         assert_eq!(winner.mode, TensorRt);
         assert_eq!(
-            choose(&modes, |mode| match mode {
+            choose(Shape::Tile, &modes, |mode| match mode {
                 Full => trial(100, 30),
                 Tf32 => trial(95, 30),
                 _ => Err("missing".into()),
@@ -579,7 +655,7 @@ mod tests {
             Full
         );
         assert_eq!(
-            choose(&modes, |_| Err("Cancelled".into()))
+            choose(Shape::Tile, &modes, |_| Err("Cancelled".into()))
                 .unwrap_err()
                 .to_string(),
             "Cancelled"
@@ -633,7 +709,7 @@ mod tests {
         let mut cache = Decisions::default();
         let key = Key {
             hash: "model-1",
-            device: 1,
+            device: Adapter::Nvidia(1),
             shape: Shape::Tile,
         };
         let selected = Decision {
@@ -642,7 +718,13 @@ mod tests {
         };
         cache.save(key, selected);
         assert_eq!(cache.get(key), Some(selected));
-        assert_eq!(cache.get(Key { device: 2, ..key }), None);
+        assert_eq!(
+            cache.get(Key {
+                device: Adapter::Nvidia(2),
+                ..key
+            }),
+            None
+        );
         assert_eq!(
             cache.get(Key {
                 hash: "model-2",
@@ -726,7 +808,7 @@ mod tests {
         let _guard = crate::CANCEL_LOCK.lock().unwrap();
         crate::reset();
         let mut seen = vec![];
-        let result = choose(&[Full, Tf32, TensorRt, Fp16], |mode| {
+        let result = choose(Shape::Tile, &[Full, Tf32, TensorRt, Fp16], |mode| {
             seen.push(mode);
             if mode == Tf32 {
                 return Err("Cancelled".into());
@@ -749,6 +831,15 @@ mod tests {
             &std::env::var_os("ORT_DYLIB_PATH").unwrap(),
         ))
         .unwrap();
+        if let Some(path) = std::env::var_os("RESOGLIDE_REALBASICVSR") {
+            let model =
+                models::load(std::path::Path::new(&path), models::find("realbasicvsr")).unwrap();
+            let result = measure(&model, Config::Cpu, Shape::Triplet, Full);
+            assert_eq!(
+                result.err().unwrap().to_string(),
+                "Accelerator not used for precision sample"
+            );
+        }
         for (file, shape) in [
             ("model.onnx", Shape::Tile),
             ("RealESRGAN_x2plus.onnx", Shape::Tile),
@@ -783,7 +874,7 @@ mod tests {
     fn a_rebuilt_engine_cannot_inherit_another_engines_quality_or_time() {
         let _guard = crate::CANCEL_LOCK.lock().unwrap();
         crate::reset();
-        let approval = choose(&[Full, Fp16], |mode| {
+        let approval = choose(Shape::Tile, &[Full, Fp16], |mode| {
             trial(if mode == Full { 100 } else { 75 }, 127)
         })
         .unwrap();
@@ -802,5 +893,135 @@ mod tests {
         assert!(invalid_engine("Invalid precision sample"));
         assert!(!invalid_engine("Cancelled"));
         assert!(!invalid_engine("Unstable sample timing"));
+    }
+
+    #[test]
+    fn triplet_profiles_preserve_frame_order_and_gpu_limits() {
+        assert_eq!(Shape::Triplet.profile(), "3x3x160x160");
+        let frame = 3 * 160 * 160;
+        let mut rgb = vec![f32::NAN; frame * 3];
+        for i in 0..3 {
+            fill_sample(Shape::Triplet, i, &mut rgb);
+            assert!(rgb.iter().all(|v| (0.0..=1.0).contains(v)));
+            assert_ne!(&rgb[..frame], &rgb[frame..2 * frame]);
+            assert_ne!(&rgb[frame..2 * frame], &rgb[2 * frame..]);
+        }
+        assert_eq!(
+            candidates(&gpu((8, 9), 8192), true, Shape::Triplet),
+            [Full, Tf32, TensorRt, Fp16]
+        );
+        assert_eq!(
+            candidates(&gpu((8, 9), 4096), true, Shape::Triplet),
+            [Full, Tf32]
+        );
+        let mut plan = Plan::new(
+            Config::TensorRt {
+                device: 0,
+                vram_mib: 8192,
+                fp16: false,
+            },
+            String::new(),
+        );
+        select_mode(&mut plan, Fp16, Shape::Triplet);
+        assert!(matches!(
+            plan.fallbacks[0],
+            Config::Cuda {
+                fixed: true,
+                tf32: false,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn triplet_video_profiles_require_the_selected_gpu_and_retry_defaults() {
+        let providers = [
+            (
+                Config::DirectMl {
+                    device: 0,
+                    fixed: true,
+                    discrete: true,
+                },
+                "DmlExecutionProvider",
+            ),
+            (
+                Config::OpenVino {
+                    gpu_index: 0,
+                    fixed: true,
+                    plugin: true,
+                },
+                "OpenVINOExecutionProvider",
+            ),
+            (
+                Config::MiGraphX {
+                    device: 0,
+                    fixed: true,
+                    vram_mib: 8192,
+                },
+                "MIGraphXExecutionProvider",
+            ),
+        ];
+        for (config, name) in providers {
+            assert!(video_provider(config, name));
+            assert!(!video_provider(
+                config,
+                "CPUExecutionProvider + CUDAExecutionProvider"
+            ));
+            let mut plan = Plan::new(config, String::new());
+            select_mode(&mut plan, Tuned, Shape::Triplet);
+            assert!(plan.video_tuned);
+            assert!(plan.retry("execution", "failed").is_some());
+            assert!(!plan.video_tuned);
+            assert_eq!(plan.config, config);
+        }
+    }
+
+    #[test]
+    fn video_rejects_fast_but_inconsistent_frames() {
+        let _guard = crate::CANCEL_LOCK.lock().unwrap();
+        crate::reset();
+        for (changed, delta, expected) in [(6, 1, Tuned), (7, 1, Full), (1, 2, Full)] {
+            let decision = choose(Shape::Triplet, &[Full, Tuned], |mode| {
+                let mut t = trial(if mode == Full { 100 } else { 70 }, 80)?;
+                if mode == Tuned {
+                    t.outputs[1][..changed].fill(80 + delta);
+                }
+                Ok(t)
+            })
+            .unwrap();
+            assert_eq!(decision.mode, expected);
+        }
+    }
+
+    #[test]
+    fn native_video_probes_are_scoped_to_fixed_triplets_and_provider() {
+        let model = models::Verified {
+            spec: models::find("realbasicvsr").unwrap(),
+            bytes: vec![],
+        };
+        let gpu = Config::DirectMl {
+            device: 3,
+            fixed: true,
+            discrete: true,
+        };
+        let mut plan = Plan::new(gpu, String::new());
+        assert!(prepare(&model, &mut plan, Shape::Tile, true).is_none());
+        assert!(prepare(&model, &mut plan, Shape::Triplet, false).is_none());
+        let probe = prepare(&model, &mut plan, Shape::Triplet, true).unwrap();
+        assert_eq!(probe.modes, [Full, Tuned]);
+        assert!(
+            Some(probe.key)
+                != Key::new(
+                    &model,
+                    Config::MiGraphX {
+                        device: 3,
+                        fixed: true,
+                        vram_mib: 8192
+                    },
+                    Shape::Triplet
+                )
+        );
+        assert!(Key::new(&model, Config::Cpu, Shape::Triplet).is_none());
+        assert!(Key::new(&model, Config::CoreMl { fixed: true }, Shape::Triplet).is_none());
     }
 }

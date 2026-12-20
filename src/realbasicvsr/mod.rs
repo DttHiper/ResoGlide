@@ -47,7 +47,12 @@ pub(crate) fn session(
         coreml::{ComputeUnits, ModelFormat},
     };
     if !matches!(config, crate::provider::Config::CoreMl { .. }) {
-        return crate::inference::build_session(bytes, config, dir);
+        return crate::inference::build_for_shape(
+            bytes,
+            config,
+            dir,
+            crate::inference::precision::Shape::Triplet,
+        );
     }
     let mut ep = CoreML::default()
         .with_model_format(ModelFormat::MLProgram)

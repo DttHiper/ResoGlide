@@ -536,11 +536,28 @@ impl Runner {
     pub fn session_init_count(&self) -> u64 {
         self.session_inits
     }
+    fn input_shape(&self) -> Shape {
+        if self.model.spec.kind == models::ModelKind::Video {
+            Shape::Triplet
+        } else {
+            Shape::Tile
+        }
+    }
     fn plan_for(&self, workload: (u32, u32, u32)) -> (Plan, Option<precision::Calibration>) {
         if let Some(plan) = &self.fallback {
             return (plan.clone(), None);
         }
-        let mut plan = provider::capabilities().select(self.preference, workload);
+        let shape = self.input_shape();
+        let (w, h, frames) = workload;
+        let tiles = crate::tile_count(w, h).saturating_mul(frames);
+        // Even small frames fill the padded triplet. Preserve the real work
+        // count when selecting a fixed-shape provider for a long clip.
+        let request = if shape == Shape::Triplet {
+            (crate::tiles::WINDOW, crate::tiles::WINDOW, tiles)
+        } else {
+            workload
+        };
+        let mut plan = provider::capabilities().select(self.preference, request);
         if self.model.spec.kind == models::ModelKind::Video
             && matches!(plan.config, provider::Config::CoreMl { .. })
         {
@@ -549,23 +566,15 @@ impl Runner {
             plan.config = provider::Config::CoreMl { fixed: true };
             plan.fallbacks = vec![provider::Config::Cpu];
         }
-        let (w, h, frames) = workload;
-        let probe = precision::prepare(
-            &self.model,
-            &mut plan,
-            Shape::Tile,
-            self.model.spec.kind != models::ModelKind::Video
-                && crate::tile_count(w, h).saturating_mul(frames) >= 24,
-        );
+        let probe = precision::prepare(&self.model, &mut plan, shape, tiles >= 24);
         (plan, probe)
     }
     pub(crate) fn will_initialize_for(&self, workload: (u32, u32, u32)) -> bool {
         let (plan, probe) = self.plan_for(workload);
         probe.is_some()
-            || self
-                .engine
-                .as_ref()
-                .is_none_or(|e| e.plan.config != plan.config)
+            || self.engine.as_ref().is_none_or(|e| {
+                e.plan.config != plan.config || e.plan.video_tuned != plan.video_tuned
+            })
     }
     /// Compare the current file with the SHA-256 verified bytes, without a second model allocation.
     pub fn check_file(&self, path: &Path) -> Result<()> {
@@ -712,7 +721,7 @@ impl Runner {
         if self
             .engine
             .as_ref()
-            .is_some_and(|e| e.plan.config != plan.config)
+            .is_some_and(|e| e.plan.config != plan.config || e.plan.video_tuned != plan.video_tuned)
         {
             self.engine = None;
         }
@@ -723,12 +732,22 @@ impl Runner {
                 if self.engine.is_none() {
                     let dir = tempfile::tempdir()?;
                     let init_start = Instant::now();
-                    let mut session = initialize(&self.model.bytes, plan.config, dir.path())
-                        .map_err(|e| Failure("initialization", e))?;
+                    let mut session = if plan.video_tuned {
+                        inference::build_profile(
+                            &self.model.bytes,
+                            plan.config,
+                            dir.path(),
+                            self.input_shape(),
+                            true,
+                        )
+                    } else {
+                        initialize(&self.model.bytes, plan.config, dir.path())
+                    }
+                    .map_err(|e| Failure("initialization", e))?;
                     let provider = precision::verify_engine(
                         &self.model,
-                        plan.config,
-                        Shape::Tile,
+                        &plan,
+                        self.input_shape(),
                         &mut session,
                     )
                     .map_err(|e| Failure("validation", e))?
@@ -766,7 +785,7 @@ impl Runner {
                     precision::reject(
                         &self.model,
                         plan.config,
-                        Shape::Tile,
+                        self.input_shape(),
                         &failure.1.to_string(),
                     );
                     if let provider::Config::MiGraphX {
@@ -775,7 +794,13 @@ impl Runner {
                         vram_mib,
                     } = plan.config
                     {
-                        inference::invalidate_migraphx_cache(&self.model.bytes, device, vram_mib);
+                        inference::invalidate_migraphx_cache(
+                            &self.model.bytes,
+                            device,
+                            vram_mib,
+                            self.input_shape(),
+                            plan.video_tuned,
+                        );
                     }
                     let Some(status) = plan.retry(failure.0, &failure.1.to_string()) else {
                         if !plan.reason.is_empty() {
