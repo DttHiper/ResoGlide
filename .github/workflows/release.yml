@@ -34,6 +34,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # This suite checks all target configurations without signing credentials.
+      - if: runner.os == 'Linux'
+        run: python3 -B scripts/test_release.py
+
       - uses: actions/setup-node@v5
         with:
           node-version: 26.13.1
@@ -71,7 +75,6 @@ jobs:
           py=python3
           if [[ "$RUNNER_OS" == Windows ]]; then py=python; fi
           "$py" -B scripts/test_license_audit.py
-          "$py" -B scripts/test_release.py
           "$py" -B scripts/package_release.py build target/ort.archive --out release-out --require-signature
 
       - uses: actions/upload-artifact@v4

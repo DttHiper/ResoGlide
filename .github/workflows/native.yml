@@ -119,7 +119,10 @@ jobs:
           # Older target caches also contain downloaded models and staged runtimes.
           prefix-key: resoglide-rust-build-v1
       - run: npm ci
-      - run: npm run typecheck && npm run lint && npm test && npm run build
+      # Only the embedded frontend build and installed dependencies are needed on every host.
+      - if: runner.os == 'Linux'
+        run: cargo fmt --all --check && npm run typecheck && npm run lint && npm test
+      - run: npm run build
       - name: Fetch and verify ONNX Runtime and Real-ESRGAN model checksums
         shell: bash
         run: |
@@ -157,7 +160,6 @@ jobs:
           appendFileSync(process.env.GITHUB_ENV,"RESOGLIDE_TEST_ROOT="+resolve("..")+"\n")
           appendFileSync(process.env.GITHUB_ENV,"RESOGLIDE_PHOTOS="+resolve(".")+"\nRESOGLIDE_MODEL="+resolve("model.onnx")+"\nORT_DYLIB_PATH="+resolve(dir,"lib","${{ matrix.library }}")+"\n")
           JS
-      - run: cargo fmt --all --check
       - run: cargo clippy --workspace --release --locked --all-targets -- -D warnings
       - name: Audit dependency licenses and redistribution safeguards
         shell: bash
