@@ -4,6 +4,8 @@ mod archive;
 mod installer;
 mod plan;
 mod system;
+mod tensorrt;
+pub(crate) use tensorrt::completed;
 
 use crate::{
     Reply, assets,
@@ -52,6 +54,10 @@ enum Selection {
 #[derive(Serialize)]
 pub struct Status {
     windows: bool,
+    trt_supported: bool,
+    trt_version: Option<String>,
+    trt_pending: bool,
+    trt_failed: bool,
     active: Option<Kind>,
     selected: Kind,
     restart: bool,
@@ -121,7 +127,11 @@ impl Selection {
             Self::Cuda(variant) => {
                 let package = Package::get(OS, *variant).ok_or(INVALID)?;
                 let path = package.library(root)?;
-                still::init_cuda_runtime(&path, cache, variant.target())
+                still::init_cuda_runtime(&path, cache, variant.target())?;
+                if still::supports_tensorrt_setup() {
+                    tensorrt::activate(root, *variant);
+                }
+                Ok(())
             }
             Self::System(link) => {
                 link.verify()?;
@@ -186,7 +196,12 @@ pub fn status(app: &AppHandle) -> Option<Status> {
         None
     };
     let next = saved.unwrap_or_default();
+    let (trt_version, trt_pending, trt_failed) = tensorrt::status();
     Some(Status {
+        trt_supported: still::supports_tensorrt_setup(),
+        trt_version,
+        trt_pending,
+        trt_failed,
         windows: cfg!(windows),
         active: active.map(|(s, _)| s.kind()),
         selected: next.kind(),
@@ -199,6 +214,8 @@ pub fn status(app: &AppHandle) -> Option<Status> {
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Downloads {
+    toolkit_release: Option<[u32; 3]>,
+    cudnn_release: Option<[u32; 3]>,
     cuda_version: Option<u32>,
     variant: Variant,
     toolkit: u64,
@@ -206,12 +223,23 @@ pub struct Downloads {
     runtime: u64,
 }
 
+fn requirements(dir: &Path, online: bool) -> Reply<Downloads> {
+    let plan = plan::requirements(dir)?;
+    #[cfg(windows)]
+    if online {
+        return installer::latest(plan);
+    }
+    #[cfg(not(windows))]
+    let _ = online;
+    Ok(plan)
+}
+
 #[tauri::command]
-pub async fn gpu_requirements(app: AppHandle) -> Reply<Downloads> {
+pub async fn gpu_requirements(app: AppHandle, online: bool) -> Reply<Downloads> {
     if !supported() {
         return Err("unsupported".into());
     }
-    tauri::async_runtime::spawn_blocking(move || plan::requirements(&root(&app)?))
+    tauri::async_runtime::spawn_blocking(move || requirements(&root(&app)?, online))
         .await
         .map_err(|_| "runtime")?
 }
@@ -254,11 +282,45 @@ pub fn cancel_gpu_install() {
     CANCEL.store(true, Ordering::Relaxed);
 }
 
+fn install_lock(dir: &Path) -> Reply<File> {
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(dir.join("install.lock"))
+        .map_err(|_| STORAGE)?;
+    lock.try_lock().map_err(|_| "busy")?;
+    Ok(lock)
+}
+
+fn trt_target(dir: &Path) -> Reply<Variant> {
+    if !supported() || !still::supports_tensorrt_setup() {
+        return Err("unsupported".into());
+    }
+    let variant = STARTUP
+        .get()
+        .and_then(|(s, _)| s.variant())
+        .ok_or("unsupported")?;
+    if Selection::read(dir)?.variant() != Some(variant) {
+        return Err("cuda:rescan".into());
+    }
+    Ok(variant)
+}
+
+#[tauri::command]
+pub async fn tensorrt_requirements(app: AppHandle) -> Reply<tensorrt::Offer> {
+    tauri::async_runtime::spawn_blocking(move || tensorrt::lookup(trt_target(&root(&app)?)?))
+        .await
+        .map_err(|_| "runtime")?
+}
+
 #[tauri::command]
 pub async fn gpu_runtime(
     app: AppHandle,
     action: Kind,
     approved: Option<Downloads>,
+    tensor: Option<tensorrt::Offer>,
 ) -> Reply<Status> {
     tauri::async_runtime::spawn_blocking(move || {
         if !supported() {
@@ -269,21 +331,19 @@ pub async fn gpu_runtime(
         let _workspace = state.try_lock().map_err(|_| "busy")?;
         let dir = root(&app)?;
         fs::create_dir_all(&dir).map_err(|_| STORAGE)?;
-        let lock = File::options()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(dir.join("install.lock"))
-            .map_err(|_| STORAGE)?;
-        lock.try_lock().map_err(|_| "busy")?;
+        let _lock = install_lock(&dir)?;
         let _ = assets::init(&app);
         CANCEL.store(false, Ordering::Relaxed);
         let selected = match action {
             Kind::Default => Some(Selection::Default),
+            Kind::Cuda if tensor.is_some() => {
+                let variant = trt_target(&dir)?;
+                tensorrt::install(&app, &dir, variant, tensor.ok_or(INVALID)?)?;
+                None
+            }
             Kind::Cuda => {
                 let preview = approved.ok_or("cuda:rescan")?;
-                let current = plan::requirements(&dir)?;
+                let current = requirements(&dir, true)?;
                 if !preview.allows(&current) {
                     return Err("cuda:rescan".into());
                 }

@@ -1,17 +1,21 @@
-import { test } from "node:test";
 import assert from "node:assert/strict";
+import { test } from "node:test";
 import {
-	gpuComponents,
-	setupBytes,
-	componentState,
-	installerHint,
 	availability,
+	canSetupTensorRT,
 	complete,
+	componentState,
 	firstLaunch,
-	toolError,
+	type GpuStatus,
+	gpuComponents,
 	gpuError,
 	gpuName,
+	installerHint,
+	setupBytes,
+	setupComponents,
+	toolError,
 } from "./setupState.ts";
+
 test("continue and skip persist only onboarding, never availability", () => {
 	const data = new Map<string, string>();
 	const store = {
@@ -188,4 +192,44 @@ test("display the toolkit minor but guide cuDNN setup by CUDA family", () => {
 		assert.match(installerHint("cudnn", tr, "cuda12"), /CUDA 12\.x/);
 		assert.match(installerHint("cudnn", tr, "cuda13"), /CUDA 13\.x/);
 	}
+});
+
+test("show exact NVIDIA releases before approving downloads", () => {
+	const names = setupComponents({
+		variant: "cuda13",
+		cuda_version: null,
+		toolkit_release: [13, 5, 1],
+		cudnn_release: [9, 29, 0],
+		toolkit: 9292688,
+		cudnn: 1895512288,
+		runtime: 0,
+	});
+	assert.equal(names.toolkit, "CUDA Toolkit 13.5.1");
+	assert.equal(names.cudnn, "cuDNN 9.29.0");
+});
+
+test("TensorRT setup requires a supported active Windows CUDA runtime", () => {
+	const ready: GpuStatus = {
+		windows: true,
+		trt_supported: true,
+		trt_failed: false,
+		trt_pending: false,
+		trt_version: null,
+		active: "cuda",
+		selected: "cuda",
+		active_cuda: "cuda13",
+		selected_cuda: "cuda13",
+		restart: false,
+		issue: null,
+	};
+	assert.ok(canSetupTensorRT(ready));
+	for (const change of [
+		{ windows: false },
+		{ trt_supported: false },
+		{ restart: true },
+		{ issue: "changed" },
+		{ selected_cuda: "cuda12" as const },
+		{ active: null },
+	])
+		assert.equal(canSetupTensorRT({ ...ready, ...change }), false);
 });

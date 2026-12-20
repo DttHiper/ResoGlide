@@ -2,6 +2,10 @@
 
 Official targets are **macOS Apple Silicon (arm64)**, **Windows x64**, and **Linux x64**.
 
+## v1.3.2
+
+- Resolve compatible CUDA and cuDNN releases from NVIDIA on request. Offer optional TensorRT 10 installation and updates for Windows x64 with CUDA active.
+
 ## v1.3.1
 
 - Calibrate RealBasicVSR on supported NVIDIA, AMD and Intel GPUs using local motion samples, and reduce copying when preparing adjacent frames.

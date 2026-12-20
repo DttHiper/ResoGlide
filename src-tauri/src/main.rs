@@ -257,6 +257,7 @@ async fn enhance(app: AppHandle, mut settings: queue::Settings) -> Reply<String>
             Input::Animation(c) => (c.w, c.h, c.delays.len() as u32, c.gif),
         };
         let scale = settings.scale;
+        let trt_runs = resoglide_core::still::tensorrt_runs();
         let result = (|| -> Reply<_> {
             let preference = settings.normalize()?;
             settings.spec()?;
@@ -302,6 +303,7 @@ async fn enhance(app: AppHandle, mut settings: queue::Settings) -> Reply<String>
         let (image, provider, suffix) = result?;
         ws.output = Some(image);
         ws.suffix = suffix;
+        crate::gpu::completed(trt_runs, &provider);
         Ok(provider)
     })
     .await
@@ -484,6 +486,7 @@ fn main() {
             hardware_status,
             setup::dependencies,
             gpu::gpu_requirements,
+            gpu::tensorrt_requirements,
             gpu::gpu_runtime,
             gpu::cancel_gpu_install,
             setup::installation_guide,

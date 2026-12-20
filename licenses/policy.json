@@ -3,8 +3,8 @@
   "publicDistribution": true,
   "commercialDistribution": false,
   "reviewedInputs": {
-    "Cargo.lock": "4d610ebd20d393666804e162a95869cbfbc8c0cecbcc7092648405e82e26b729",
-    "package-lock.json": "08fbd9997380ca900aa147a1b3c76400a1cf3dea7f731016bf2d4aa2a1f75422",
+    "Cargo.lock": "e7111f3acc1f6b540ad23db95ebe34024f4f3e497fb5be68885954bbefc60ddb",
+    "package-lock.json": "a4836cacf24c2931446920315870434f7f64b0500c32a48676e7cd9d6d57c471",
     "src-tauri/payload.json": "d2af84a3c046d9b5050e8c6fbef7baa02a1637e5b21de70d37b7555967247478",
     "src/models.rs": "574d7b368bec2c0e8783ce530919fa825ce0f97e4fcd2ac068b9ef9fe0112466",
     "licenses/WebView2-LICENSE.txt": "0af8f1b807512aae39c2ac1aa4d0cae65cabecb6fd554b8439a5162a0d6eca55",
@@ -16,8 +16,12 @@
     "scripts/check-windows.ps1": "aa91d680520be1c79021807768ea0b2099085e3606c0f2b95a2414bac799da16",
     "licenses/MIT.txt": "c43f56ab1c4a9c8366b6843ba495421ed57950827d5e0d82bc3b9021b8bc0444",
     "licenses/MPL-2.0.txt": "fab3dd6bdab226f1c08630b1dd917e11fcb4ec5e1e020e2c16f83a0a13863e85",
-    "src-tauri/src/gpu/installer.rs": "3dbd69ecf377133c992bfeeb7ae276574dfcd9ff0880ae795a81ac808f3c0a94",
-    "src-tauri/gpu.json": "61f15785841f0017879ca8dacaacb87023b61881afc9e6b0fa681cea52032b83"
+    "src-tauri/src/gpu/installer.rs": "f7555effdd4b2bd4571a44c81ec874d31fc813607d17cbe1fdd5f3b257faa4bb",
+    "src-tauri/gpu.json": "61f15785841f0017879ca8dacaacb87023b61881afc9e6b0fa681cea52032b83",
+    "src-tauri/src/gpu/installer/releases.rs": "bec838cae27b6a41d8d1b48e767eb2547d7b4d315cc2e4aa4e01930282be8dc0",
+    "src-tauri/src/gpu/installer/signature.rs": "8725a49282317390d31f1799c7eb5e49909f50bac7e1f8a390d1b63234161a71",
+    "src-tauri/src/gpu/tensorrt.rs": "a8e28f0fa5b2b87423e76441ee19c1c483b6110bd5b1ceb9e6b739efa92a1565",
+    "src-tauri/src/gpu/tensorrt/wheel.rs": "fe68a94025dbea0263c0ea9b2daf1db06b483dfc725fae5389ff22fd63aa3d0a"
   },
   "allowedLicenses": [
     "MIT",
@@ -207,7 +211,7 @@
         "appimage"
       ],
       "public": true,
-      "conditions": "CUDA, cuDNN, TensorRT, MIGraphX, ROCm and OpenVINO remain host-supplied. At user request, Windows can download and open pinned interactive CUDA and cuDNN installers directly from NVIDIA. Vendor installers are excluded from application packages. Optional Microsoft GPU ORT 1.32.0 archives for CUDA 12 and 13 are installed only at user request with their original LICENSE and ThirdPartyNotices.txt. Existing verified CUDA 12 caches may use 1.23.2."
+      "conditions": "NVIDIA, AMD and Intel libraries are excluded from application packages. On explicit request Windows can fetch signed CUDA and cuDNN installers and install matching SHA-256 verified TensorRT 10 libraries directly from NVIDIA with their original LICENSE.txt. MIGraphX, ROCm and OpenVINO remain host-supplied. Optional Microsoft GPU ORT 1.32.0 archives for CUDA 12 and 13 are installed only at user request with their original LICENSE and ThirdPartyNotices.txt. Existing verified CUDA 12 caches may use 1.23.2."
     },
     {
       "id": "codec-patents",

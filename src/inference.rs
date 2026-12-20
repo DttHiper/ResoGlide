@@ -138,12 +138,15 @@ fn engine_prefix(
         Some(crate::still::PackagedProvider::Cuda(target)) => Some(target),
         _ => None,
     };
-    let environment = format!(
+    let mut environment = format!(
         "{}|{cuda:?}|trt{version}|{}|{:?}",
         ort::info(),
         gpu.name,
         gpu.cc
     );
+    if let Some(build) = crate::still::TRT_VERSION.get() {
+        environment.push_str(&format!("|{build}"));
+    }
     Some(trt_cache_prefix(
         bytes,
         caps.cuda_driver(),

@@ -18,6 +18,8 @@ impl Downloads {
         let allowed = |new, approved| new == 0 || new == approved;
         self.variant == current.variant
             && (self.cuda_version == current.cuda_version || self.toolkit > 0)
+            && (current.toolkit == 0 || self.toolkit_release == current.toolkit_release)
+            && (current.cudnn == 0 || self.cudnn_release == current.cudnn_release)
             && allowed(current.toolkit, self.toolkit)
             && allowed(current.cudnn, self.cudnn)
             && allowed(current.runtime, self.runtime)
@@ -71,11 +73,13 @@ fn resolve(
     }
     let a = readiness(&twelve);
     let b = readiness(&thirteen);
-    let prefer13 = b < a || (a == b && a != Readiness::Absent);
+    let fresh = os == "windows" && a == Readiness::Absent && b == Readiness::Absent;
+    let prefer13 =
+        b < a || (a == b && (a != Readiness::Absent || (fresh && !thirteen.driver_incompatible)));
     // A broken or partial CUDA 13 installation must not cause an unrelated 12.9 install.
     let eligible = |v: Variant| match v {
-        Legacy => a <= b,
-        Cuda12 => !older && a <= b,
+        Legacy => !fresh && a <= b,
+        Cuda12 => !older && a <= b && !(fresh && prefer13),
         Cuda13 => prefer13,
     };
     let cached = saved
@@ -96,6 +100,8 @@ fn resolve(
     let variant = cached.unwrap_or(if prefer13 { Cuda13 } else { Cuda12 });
     let host = if variant == Cuda13 { thirteen } else { twelve };
     let cuda_version = host.version;
+    #[cfg(any(windows, test))]
+    let legacy_cudnn = host.legacy_cudnn;
     let (toolkit, cudnn) = match os {
         #[cfg(any(windows, test))]
         "windows" => super::installer::sizes(variant, host)?,
@@ -108,6 +114,12 @@ fn resolve(
         _ => return Err("unsupported".into()),
     };
     Ok(Downloads {
+        toolkit_release: None,
+        #[cfg(any(windows, test))]
+        cudnn_release: (legacy_cudnn && cudnn > 0)
+            .then_some(super::installer::LEGACY_CUDNN.release),
+        #[cfg(not(any(windows, test)))]
+        cudnn_release: None,
         cuda_version,
         variant,
         toolkit,
@@ -130,6 +142,7 @@ mod tests {
             version: None,
             toolkit: Some(format!("cuda:missing:{name}")),
             cudnn: Some("cuda:missing:cudnn64_9.dll".into()),
+            ..Default::default()
         }
     }
 
@@ -193,6 +206,7 @@ mod tests {
                     version: None,
                     toolkit: Some("cuda:driver13".into()),
                     cudnn: None,
+                    ..Default::default()
                 },
             ],
             None,
@@ -204,7 +218,7 @@ mod tests {
     }
 
     #[test]
-    fn no_toolkit_defaults_to_windows_12_and_blocks_linux_downloads() {
+    fn no_toolkit_prefers_supported_windows_13_and_blocks_linux_downloads() {
         let plan = resolve(
             "windows",
             [missing("cudart64_12.dll"), missing("cudart64_13.dll")],
@@ -212,11 +226,22 @@ mod tests {
             |v| v == Legacy,
         )
         .unwrap();
-        assert_eq!(plan.variant, Legacy);
+        assert_eq!(plan.variant, Cuda13);
         assert_eq!(
             (plan.toolkit, plan.cudnn, plan.runtime),
-            (16498848, 737292504, 0)
+            (9292688, 1895512288, 321768973)
         );
+        let mut unsupported = missing("cudart64_13.dll");
+        unsupported.driver_incompatible = true;
+        let fallback = resolve(
+            "windows",
+            [missing("cudart64_12.dll"), unsupported],
+            None,
+            |_| false,
+        )
+        .unwrap();
+        assert_eq!(fallback.variant, Cuda12);
+        assert_eq!((fallback.toolkit, fallback.cudnn), (16498848, 1895512288));
         assert!(
             resolve(
                 "linux",
@@ -234,6 +259,7 @@ mod tests {
             version: None,
             toolkit: None,
             cudnn: Some("cuda:missing:cudnn64_9.dll".into()),
+            ..Default::default()
         };
         let plan = resolve(
             "windows",
@@ -262,6 +288,7 @@ mod tests {
                 version: None,
                 toolkit: Some(problem.into()),
                 cudnn: None,
+                ..Default::default()
             };
             assert_eq!(
                 resolve(
@@ -279,6 +306,8 @@ mod tests {
     #[test]
     fn changed_variant_or_extra_download_requires_confirmation() {
         let preview = Downloads {
+            toolkit_release: None,
+            cudnn_release: None,
             cuda_version: Some(13050),
             variant: Cuda13,
             toolkit: 0,

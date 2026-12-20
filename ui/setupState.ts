@@ -87,7 +87,17 @@ export function toolError(code: string, tr: boolean) {
 
 export type GpuKind = "default" | "cuda" | "migraphx" | "openvino";
 export type CudaVariant = "cuda" | "cuda12" | "cuda13";
+export type TensorOffer = {
+	variant: CudaVariant;
+	version: string;
+	bytes: number;
+	sha256: string;
+};
 export type GpuStatus = {
+	trt_supported: boolean;
+	trt_pending: boolean;
+	trt_failed: boolean;
+	trt_version: string | null;
 	windows: boolean;
 	active: GpuKind | null;
 	selected: GpuKind;
@@ -97,10 +107,25 @@ export type GpuStatus = {
 	selected_cuda: CudaVariant | null;
 };
 
+export function canSetupTensorRT(status: GpuStatus) {
+	return (
+		status.windows &&
+		status.trt_supported &&
+		status.active === "cuda" &&
+		status.selected === "cuda" &&
+		!!status.active_cuda &&
+		status.active_cuda === status.selected_cuda &&
+		!status.issue &&
+		!status.restart
+	);
+}
+
 type ComponentSizes = { toolkit: number; cudnn: number; runtime: number };
 export type GpuDownloads = ComponentSizes & {
 	variant: CudaVariant;
 	cuda_version: number | null;
+	toolkit_release: [number, number, number] | null;
+	cudnn_release: [number, number, number] | null;
 };
 export type GpuProgress = {
 	part: keyof ComponentSizes;
@@ -122,6 +147,14 @@ export function gpuComponents(variant: CudaVariant, version?: number | null) {
 		cudnn: "cuDNN 9",
 		runtime: variant === "cuda" ? "ONNX Runtime 1.23.2" : "ONNX Runtime 1.32.0",
 	};
+}
+
+export function setupComponents(plan: GpuDownloads) {
+	const names = gpuComponents(plan.variant, plan.cuda_version);
+	if (plan.toolkit_release)
+		names.toolkit = `CUDA Toolkit ${plan.toolkit_release.join(".")}`;
+	if (plan.cudnn_release) names.cudnn = `cuDNN ${plan.cudnn_release.join(".")}`;
+	return names;
 }
 
 export function setupBytes(plan: ComponentSizes) {
@@ -230,6 +263,14 @@ export function gpuError(code: string, tr: boolean) {
 		"cuda:driver": [
 			"No compatible CUDA device is available. Check your NVIDIA driver and reopen ResoGlide.",
 			"CUDA uyumlu bir aygıta erişilemedi. NVIDIA sürücüsünü kontrol et ve ResoGlide’ı yeniden aç.",
+		],
+		"trt:missing": [
+			"NVIDIA has no compatible Windows x64 TensorRT 10 package for this CUDA version.",
+			"NVIDIA bu CUDA sürümü için uyumlu bir Windows x64 TensorRT 10 paketi sunmuyor.",
+		],
+		"cuda:signature": [
+			"Windows could not verify NVIDIA’s signature. Check your connection and system clock, then retry.",
+			"Windows, NVIDIA imzasını doğrulayamadı. Bağlantını ve sistem saatini kontrol edip tekrar dene.",
 		],
 		"cuda:driver13": [
 			"CUDA 13 requires a compatible NVIDIA GPU and driver. Check the GPU and update the driver.",

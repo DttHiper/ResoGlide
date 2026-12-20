@@ -358,6 +358,9 @@ impl Capabilities {
                 (None, None) => {}
             }
         }
+        if let Some(version) = crate::still::TRT_VERSION.get() {
+            drivers.push(format!("TensorRT {version}"));
+        }
         let driver = if drivers.is_empty() {
             "none".into()
         } else {

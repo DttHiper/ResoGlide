@@ -17,6 +17,70 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) static TRT_VERSION: OnceLock<String> = OnceLock::new();
+
+// Count completed model work, never session initialization or calibration.
+// The desktop serializes jobs and checks the final provider after export.
+static TRT_RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn tensorrt_runs() -> u64 {
+    TRT_RUNS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) fn record_tensorrt(config: provider::Config) {
+    if matches!(config, provider::Config::TensorRt { .. }) && TRT_VERSION.get().is_some() {
+        TRT_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+pub fn supports_tensorrt_setup() -> bool {
+    use ort::ep::{ExecutionProvider, TensorRT};
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+    cfg!(windows)
+        && matches!(PACKAGED.get(), Some(PackagedProvider::Cuda(_)))
+        && *SUPPORTED.get_or_init(|| {
+            crate::hardware::probe(None)
+                .gpus
+                .iter()
+                .any(|gpu| gpu.supports_tensorrt10())
+                && TensorRT::default().is_available().unwrap_or(false)
+        })
+}
+
+#[cfg(windows)]
+pub fn load_verified_tensorrt(dir: &Path, version: &str) -> std::result::Result<(), String> {
+    use libloading::os::windows::{
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, Library,
+    };
+    if !dir.is_absolute() || !supports_tensorrt_setup() {
+        return Err("unsupported".into());
+    }
+    let mut libs = Vec::new();
+    for name in [
+        "nvinfer_10.dll",
+        "nvinfer_plugin_10.dll",
+        "nvonnxparser_10.dll",
+    ] {
+        // CUDA is resident. Only the locked, verified directory and System32 may supply dependencies.
+        let lib = unsafe {
+            Library::load_with_flags(
+                dir.join(name),
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        }
+        .map_err(|_| "trt:load")?;
+        libs.push(lib);
+    }
+    // The hardware probe and engine cache must find this same verified runtime
+    // before checking PATH for any system installation.
+    RUNTIME_DIR.set(dir.to_owned()).map_err(|_| "trt:load")?;
+    TRT_VERSION
+        .set(version.to_owned())
+        .map_err(|_| "trt:load")?;
+    std::mem::forget(libs);
+    Ok(())
+}
+
 pub const MAX_OUTPUT: u64 = 36_000_000;
 pub(crate) const MAX_INPUT: u64 = 9_000_000;
 
@@ -769,6 +833,7 @@ impl Runner {
                 let engine = self.engine.as_mut().unwrap();
                 let result = work(engine, progress)?;
                 checkpoint()?;
+                record_tensorrt(engine.plan.config);
                 Ok((result, engine.provider.clone()))
             })();
             match attempt {

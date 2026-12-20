@@ -59,6 +59,28 @@ pub(super) fn copy_verified(
     mut progress: impl FnMut(u64),
     read_error: &str,
 ) -> Reply<()> {
+    let digest = copy_hashed(
+        &mut input,
+        &mut output,
+        pin.bytes,
+        cancel,
+        &mut progress,
+        read_error,
+    )?;
+    if digest != pin.sha256 {
+        return Err(INVALID.into());
+    }
+    Ok(())
+}
+
+pub(super) fn copy_hashed(
+    mut input: impl Read,
+    mut output: impl Write,
+    bytes: u64,
+    cancel: &AtomicBool,
+    mut progress: impl FnMut(u64),
+    read_error: &str,
+) -> Reply<String> {
     let mut hash = Sha256::new();
     let mut total = 0;
     let mut buffer = [0; 65536];
@@ -69,17 +91,17 @@ pub(super) fn copy_verified(
             break;
         }
         total += count as u64;
-        if total > pin.bytes {
+        if total > bytes {
             return Err(INVALID.into());
         }
         hash.update(&buffer[..count]);
         output.write_all(&buffer[..count]).map_err(|_| STORAGE)?;
         progress(total);
     }
-    if total != pin.bytes || format!("{:x}", hash.finalize()) != pin.sha256 {
+    if total != bytes {
         return Err(INVALID.into());
     }
-    Ok(())
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 impl Package {

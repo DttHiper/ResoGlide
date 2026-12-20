@@ -14,6 +14,8 @@ pub enum CudaTarget {
 #[derive(Debug, Default)]
 pub struct CudaCheck {
     pub version: Option<u32>,
+    pub driver_incompatible: bool,
+    pub legacy_cudnn: bool,
     pub toolkit: Option<String>,
     pub cudnn: Option<String>,
 }
@@ -152,6 +154,7 @@ fn dependencies(_: CudaTarget) -> (CudaCheck, Vec<Library>) {
             version: None,
             toolkit: Some("unsupported".into()),
             cudnn: None,
+            ..Default::default()
         },
         vec![],
     )
@@ -181,7 +184,9 @@ pub fn inspect_cuda_dependencies() -> Result<[CudaCheck; 2], String> {
         } else {
             dependencies(major).0
         };
-        if !major.eligible(&probe) && check.toolkit.is_none() {
+        check.driver_incompatible = !major.eligible(&probe);
+        check.legacy_cudnn = !probe.gpus.iter().any(|gpu| CudaTarget::V13.supports(gpu));
+        if check.driver_incompatible && check.toolkit.is_none() {
             check.toolkit = Some("cuda:driver13".into());
         }
         check

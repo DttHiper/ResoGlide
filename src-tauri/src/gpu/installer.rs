@@ -1,7 +1,12 @@
-//! Only pinned interactive NVIDIA installers can be launched by GPU setup.
+//! Resolve official NVIDIA releases before explicit approval and verify before launch.
+mod releases;
+#[cfg(windows)]
+pub(super) mod signature;
 #[cfg(windows)]
 use super::{CANCEL, progress};
 use super::{Downloads, INVALID, Reply, STORAGE, Variant, archive};
+#[cfg(windows)]
+pub(super) use releases::latest;
 use resoglide_core::still::CudaCheck;
 #[cfg(windows)]
 use std::time::Duration;
@@ -9,45 +14,51 @@ use std::{fs::File, path::Path, sync::atomic::AtomicBool};
 #[cfg(windows)]
 use tauri::AppHandle;
 
-struct Installer {
+pub(super) struct Installer<'a> {
+    pub(super) release: [u32; 3],
     part: &'static str,
-    url: &'static str,
+    url: &'a str,
     bytes: u64,
-    sha256: &'static str,
+    sha256: Option<&'static str>,
 }
 
-const TOOLKIT: Installer = Installer {
+const TOOLKIT_12: Installer = Installer {
+    release: [12, 9, 1],
     part: "toolkit",
     url: "https://developer.download.nvidia.com/compute/cuda/12.9.1/network_installers/cuda_12.9.1_windows_network.exe",
     bytes: 16_498_848,
-    sha256: "de45c336ab4e9825018b546357dc9de5ded9f89c4f5200ef52b8eeac3b1b4072",
+    sha256: Some("de45c336ab4e9825018b546357dc9de5ded9f89c4f5200ef52b8eeac3b1b4072"),
 };
-const CUDNN: Installer = Installer {
+pub(super) const LEGACY_CUDNN: Installer = Installer {
+    release: [9, 10, 2],
     part: "cudnn",
     url: "https://developer.download.nvidia.com/compute/cudnn/9.10.2/local_installers/cudnn_9.10.2_windows.exe",
     bytes: 737_292_504,
-    sha256: "5c2222e0618eb893c35e0eba5f23bfa7ce8aa1b497e55142452b9ca27b9b1536",
+    sha256: Some("5c2222e0618eb893c35e0eba5f23bfa7ce8aa1b497e55142452b9ca27b9b1536"),
 };
 
-const CUDNN_13: Installer = Installer {
+const CUDNN: Installer = Installer {
+    release: [9, 29, 0],
     part: "cudnn",
     url: "https://developer.download.nvidia.com/compute/cudnn/9.29.0/local_installers/cudnn_9.29.0_windows_x86_64.exe",
     bytes: 1_895_512_288,
-    sha256: "8ada1f7bf72ed78fbccf996ba890f7820abe42e519e961ba93258ad88a4e2653",
+    sha256: Some("8ada1f7bf72ed78fbccf996ba890f7820abe42e519e961ba93258ad88a4e2653"),
 };
 
-fn cudnn_installer(variant: Variant) -> &'static Installer {
-    match variant {
-        Variant::Cuda13 => &CUDNN_13,
-        Variant::Legacy | Variant::Cuda12 => &CUDNN,
-    }
-}
+const TOOLKIT_13: Installer = Installer {
+    release: [13, 5, 1],
+    part: "toolkit",
+    url: "https://developer.download.nvidia.com/compute/cuda/13.5.1/network_installers/cuda_13.5.1_windows_x86_64_network.exe",
+    bytes: 9_292_688,
+    sha256: Some("22b3c3bff2ae59fd4981651cff7f5c8afa001adb25f2ed53fbc212387f9f1020"),
+};
 
-impl Installer {
+impl Installer<'_> {
+    #[cfg(test)]
     fn pin(&self) -> crate::payload::FilePin {
         crate::payload::FilePin {
             bytes: self.bytes,
-            sha256: self.sha256.into(),
+            sha256: self.sha256.unwrap().into(),
         }
     }
 
@@ -65,9 +76,16 @@ impl Installer {
     ) -> Reply<()> {
         let dir = tempfile::tempdir_in(root).map_err(|_| STORAGE)?;
         let path = dir.path().join(self.name());
-        let pin = self.pin();
+
         let output = File::create_new(&path).map_err(|_| STORAGE)?;
-        archive::copy_verified(source, output, &pin, cancel, report, "network")?;
+        let digest = archive::copy_hashed(source, output, self.bytes, cancel, report, "network")?;
+        if self.sha256.is_some_and(|expected| digest != expected) {
+            return Err(INVALID.into());
+        }
+        let pin = crate::payload::FilePin {
+            bytes: self.bytes,
+            sha256: digest,
+        };
         let mut options = File::options();
         options.read(true);
         #[cfg(windows)]
@@ -108,19 +126,31 @@ pub(super) fn sizes(variant: Variant, host: CudaCheck) -> Reply<(u64, u64)> {
     if host.version.is_some_and(|v| !target.compatible_runtime(v)) {
         return Err(format!("cuda:version{}", target.number()));
     }
+    if variant == Variant::Cuda13 && host.driver_incompatible {
+        return Err("cuda:driver13".into());
+    }
     if variant == Variant::Cuda13
-        && let Some(error) = host.toolkit
+        && let Some(ref error) = host.toolkit
+        && error != "cuda:missing:cudart64_13.dll"
     {
-        return Err(error);
+        return Err(error.clone());
     }
     Ok((
         if needs_install(host.toolkit)? {
-            TOOLKIT.bytes
+            if variant == Variant::Cuda13 {
+                TOOLKIT_13.bytes
+            } else {
+                TOOLKIT_12.bytes
+            }
         } else {
             0
         },
         if needs_install(host.cudnn)? {
-            cudnn_installer(variant).bytes
+            if host.legacy_cudnn {
+                LEGACY_CUDNN.bytes
+            } else {
+                CUDNN.bytes
+            }
         } else {
             0
         },
@@ -139,6 +169,32 @@ fn missing(variant: Variant) -> Reply<(bool, bool)> {
     Ok((toolkit > 0, cudnn > 0))
 }
 
+fn approved(
+    base: &Installer,
+    release: Option<[u32; 3]>,
+    bytes: u64,
+    run: &mut impl FnMut(&Installer) -> Reply<()>,
+) -> Reply<()> {
+    let release = release.ok_or("cuda:rescan")?;
+    if bytes == 0 || release[0] != base.release[0] || release < base.release {
+        return Err("cuda:rescan".into());
+    }
+    if release == base.release {
+        if bytes != base.bytes {
+            return Err("cuda:rescan".into());
+        }
+        return run(base);
+    }
+    let url = releases::url(base.part, release);
+    run(&Installer {
+        release,
+        part: base.part,
+        url: &url,
+        bytes,
+        sha256: None,
+    })
+}
+
 // Never expand the approved download list if the machine changes during setup.
 fn prepare(
     plan: &Downloads,
@@ -147,21 +203,26 @@ fn prepare(
 ) -> Reply<()> {
     let (mut toolkit, mut cudnn) = scan()?;
     if toolkit {
-        if plan.variant == Variant::Cuda13 || plan.toolkit != TOOLKIT.bytes {
-            return Err("cuda:rescan".into());
-        }
-        run(&TOOLKIT)?;
+        let base = if plan.variant == Variant::Cuda13 {
+            &TOOLKIT_13
+        } else {
+            &TOOLKIT_12
+        };
+        approved(base, plan.toolkit_release, plan.toolkit, &mut run)?;
         (toolkit, cudnn) = scan()?;
         if toolkit {
             return Err("cuda:toolkit".into());
         }
     }
     if cudnn {
-        let item = cudnn_installer(plan.variant);
-        if plan.cudnn != item.bytes {
-            return Err("cuda:rescan".into());
-        }
-        run(item)?;
+        let base = if plan.variant != Variant::Cuda13
+            && plan.cudnn_release == Some(LEGACY_CUDNN.release)
+        {
+            &LEGACY_CUDNN
+        } else {
+            &CUDNN
+        };
+        approved(base, plan.cudnn_release, plan.cudnn, &mut run)?;
         if scan()? != (false, false) {
             return Err("cuda:cudnn".into());
         }
@@ -181,7 +242,7 @@ pub(super) fn install(app: &AppHandle, root: &Path, plan: &Downloads) -> Reply<(
                 .https_only(true)
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(12))
-                .timeout(Duration::from_secs(60))
+                .timeout(Duration::from_secs(3600))
                 .build()
                 .and_then(|client| client.get(item.url).send())
                 .and_then(|r| r.error_for_status())
@@ -192,6 +253,10 @@ pub(super) fn install(app: &AppHandle, root: &Path, plan: &Downloads) -> Reply<(
                 return Err(INVALID.into());
             }
             item.stage(root, response, &CANCEL, report, |path| {
+                if !signature::nvidia(path) {
+                    return Err("cuda:signature".into());
+                }
+                archive::checkpoint(&CANCEL)?;
                 super::stage(app, item.part, "install", 0, 0);
                 launch(path)
             })?;
@@ -284,7 +349,7 @@ mod tests {
         else {
             return;
         };
-        for item in [TOOLKIT, CUDNN] {
+        for item in [TOOLKIT_12, TOOLKIT_13, LEGACY_CUDNN] {
             assert!(crate::payload::verify(&root.join(item.name()), &item.pin()));
         }
     }
@@ -298,8 +363,8 @@ mod tests {
             return;
         };
         assert!(crate::payload::verify(
-            &root.join(CUDNN_13.name()),
-            &CUDNN_13.pin()
+            &root.join(CUDNN.name()),
+            &CUDNN.pin()
         ));
     }
 
@@ -307,6 +372,8 @@ mod tests {
     fn cuda13_uses_matching_cudnn_and_never_chains_the_cuda12_installer() {
         let mut plan = Downloads {
             cuda_version: None,
+            toolkit_release: Some(TOOLKIT_12.release),
+            cudnn_release: Some(CUDNN.release),
             variant: Variant::Cuda13,
             toolkit: 0,
             cudnn: 1895512288,
@@ -324,12 +391,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(installed, ["cudnn_9.29.0_windows_x86_64.exe"]);
-        plan.toolkit = TOOLKIT.bytes;
+        plan.toolkit = TOOLKIT_12.bytes;
         assert_eq!(
             prepare(&plan, || Ok((true, false)), |_| panic!()).unwrap_err(),
             "cuda:rescan"
         );
-        plan.cudnn = CUDNN.bytes;
+        plan.cudnn = LEGACY_CUDNN.bytes;
         assert_eq!(
             prepare(&plan, || Ok((false, true)), |_| panic!()).unwrap_err(),
             "cuda:rescan"
@@ -339,10 +406,11 @@ mod tests {
     #[test]
     fn only_verified_downloads_reach_launch_and_staging_is_temporary() {
         let item = Installer {
+            release: [1, 0, 0],
             part: "toolkit",
             url: "https://example.com/setup.exe",
             bytes: 3,
-            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            sha256: Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
         };
         let root = tempfile::tempdir().unwrap();
         for (data, cancel, expected) in [
@@ -377,13 +445,69 @@ mod tests {
     }
 
     #[test]
+    fn current_and_future_releases_require_exact_approval() {
+        let plan = Downloads {
+            variant: Variant::Cuda13,
+            cuda_version: None,
+            toolkit: TOOLKIT_13.bytes,
+            toolkit_release: Some(TOOLKIT_13.release),
+            cudnn: CUDNN.bytes,
+            cudnn_release: Some(CUDNN.release),
+            runtime: 0,
+        };
+        let next = Downloads {
+            toolkit_release: Some([13, 6, 0]),
+            cudnn_release: Some([9, 30, 0]),
+            ..plan
+        };
+        assert!(!plan.allows(&Downloads {
+            cudnn_release: next.cudnn_release,
+            ..plan
+        }));
+        assert!(!plan.allows(&Downloads {
+            toolkit_release: next.toolkit_release,
+            ..plan
+        }));
+        for approved in [plan, next] {
+            let mut scans = [(true, true), (false, true), (false, false)].into_iter();
+            let mut names = vec![];
+            prepare(
+                &approved,
+                || Ok(scans.next().unwrap()),
+                |item| {
+                    names.push(item.name().to_owned());
+                    assert_eq!(
+                        item.sha256.is_some(),
+                        approved.toolkit_release == plan.toolkit_release
+                    );
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                names,
+                if approved.toolkit_release == plan.toolkit_release {
+                    [TOOLKIT_13.name(), CUDNN.name()]
+                } else {
+                    [
+                        "cuda_13.6.0_windows_x86_64_network.exe",
+                        "cudnn_9.30.0_windows_x86_64.exe",
+                    ]
+                }
+            );
+        }
+    }
+
+    #[test]
     fn both_cache_states_require_the_same_vendor_checks() {
         for runtime in [0, 326087140] {
             let plan = Downloads {
                 cuda_version: None,
+                toolkit_release: Some(TOOLKIT_12.release),
+                cudnn_release: Some(LEGACY_CUDNN.release),
                 variant: Variant::Cuda12,
-                toolkit: TOOLKIT.bytes,
-                cudnn: CUDNN.bytes,
+                toolkit: TOOLKIT_12.bytes,
+                cudnn: LEGACY_CUDNN.bytes,
                 runtime,
             };
             let mut scans = [(true, true), (false, true), (false, false)].into_iter();
@@ -406,9 +530,11 @@ mod tests {
     fn skips_installed_or_newly_working_components() {
         let plan = Downloads {
             cuda_version: None,
+            toolkit_release: Some(TOOLKIT_12.release),
+            cudnn_release: Some(LEGACY_CUDNN.release),
             variant: Variant::Cuda12,
-            toolkit: TOOLKIT.bytes,
-            cudnn: CUDNN.bytes,
+            toolkit: TOOLKIT_12.bytes,
+            cudnn: LEGACY_CUDNN.bytes,
             runtime: 0,
         };
         for (missing, expected) in [
@@ -435,6 +561,7 @@ mod tests {
     fn recheck_blocks_a_modern_package_on_an_older_cuda12_toolkit() {
         let older = || CudaCheck {
             version: Some(12060),
+            legacy_cudnn: true,
             cudnn: Some("cuda:missing:cudnn64_9.dll".into()),
             ..CudaCheck::default()
         };
@@ -442,7 +569,10 @@ mod tests {
             sizes(Variant::Cuda12, older()).unwrap_err(),
             "cuda:version12"
         );
-        assert_eq!(sizes(Variant::Legacy, older()).unwrap(), (0, CUDNN.bytes));
+        assert_eq!(
+            sizes(Variant::Legacy, older()).unwrap(),
+            (0, LEGACY_CUDNN.bytes)
+        );
     }
 
     #[test]
@@ -462,8 +592,10 @@ mod tests {
     fn failure_never_chains_into_another_installer() {
         let mut plan = Downloads {
             cuda_version: None,
+            toolkit_release: Some(TOOLKIT_12.release),
+            cudnn_release: Some(LEGACY_CUDNN.release),
             variant: Variant::Cuda12,
-            toolkit: TOOLKIT.bytes,
+            toolkit: TOOLKIT_12.bytes,
             cudnn: 0,
             runtime: 0,
         };
@@ -475,7 +607,7 @@ mod tests {
             prepare(&plan, || Ok((false, true)), |_| panic!()).unwrap_err(),
             "cuda:rescan"
         );
-        plan.cudnn = CUDNN.bytes;
+        plan.cudnn = LEGACY_CUDNN.bytes;
         for problem in [Some("cancelled"), Some(INVALID), None] {
             let mut launches = 0;
             let result = prepare(

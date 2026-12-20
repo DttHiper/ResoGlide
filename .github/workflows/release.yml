@@ -9,7 +9,7 @@ on:
       tag:
         description: Existing release tag (select the same tag as the workflow ref)
         required: true
-        default: v1.3.1
+        default: v1.3.2
 
 permissions:
   contents: read
@@ -108,17 +108,17 @@ jobs:
           echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
 
           cat > release-notes.md <<'EOF'
-          ## RealBasicVSR GPU tuning
+          ## NVIDIA setup on Windows x64
 
-          - For larger video jobs, ResoGlide tests settings on the selected GPU. Supported options include CUDA TF32 and TensorRT on NVIDIA, DirectML on Windows, MIGraphX on AMD and OpenVINO on Intel.
-          - Local motion samples must show at least 10% lower median inference time within strict image quality limits. ResoGlide retries the default settings if validation fails. The first job may take longer. Results vary by hardware and video.
-          - Preparing adjacent frames now requires less memory copying. No additional model download is needed.
+          - GPU settings can now check NVIDIA for the latest compatible CUDA Toolkit and cuDNN installers. Fresh installations prefer CUDA 13 when the GPU and driver support it. Working installations stay in place.
+          - With CUDA active, open GPU settings to check for TensorRT 10, review the version and download size, then install it for ResoGlide. Restart the app to load it. The current ONNX Runtime providers require TensorRT 10.
+          - ResoGlide removes verified older installations for the same CUDA family only after a job successfully uses the new TensorRT build. If the job falls back to CUDA or CPU, the previous installation stays on disk.
 
-          ## RealBasicVSR için ekran kartı optimizasyonları
+          ## Windows x64 için NVIDIA kurulumu
 
-          - ResoGlide büyük video işlerinde seçilen ekran kartının ayarlarını sınar. Uyumlu sistemlerde NVIDIA için CUDA TF32 ve TensorRT, Windows’ta DirectML, AMD için MIGraphX ve Intel için OpenVINO seçeneklerini değerlendirir.
-          - Cihazda oluşturulan hareketli örneklerde görüntü kalitesi sınırları korunmalı ve ortanca model işlem süresi en az %10 kısalmalıdır. Doğrulama başarısız olursa varsayılan ayarlar yeniden denenir. İlk işlem daha uzun sürebilir. Sonuçlar donanıma ve videoya göre değişir.
-          - Komşu kareler hazırlanırken bellekte daha az veri kopyalanır. Yeni bir model indirmeniz gerekmez.
+          - GPU ayarlarından eksik CUDA Toolkit ve cuDNN bileşenlerinin en güncel uyumlu sürümlerini kontrol edebilirsiniz. İlk kurulumda ekran kartı ve sürücü destekliyorsa CUDA 13 seçilir. Çalışan kurulumlar korunur.
+          - CUDA etkinken GPU ayarlarında TensorRT 10 sürümlerini kontrol edin. Sürümü ve indirme boyutunu inceleyip kurulumu başlatın. Ardından ResoGlide’ı yeniden açın. Mevcut ONNX Runtime paketleri TensorRT 10 gerektirir.
+          - ResoGlide aynı CUDA ailesindeki doğrulanmış eski kurulumları ancak yeni TensorRT sürümüyle bir işlem başarıyla tamamlandığında temizler. İşlem CUDA veya CPU’ya geçerse önceki kurulum korunur.
 
           ## Downloads · İndirme
 
@@ -129,7 +129,7 @@ jobs:
           | Debian / Ubuntu x64 | `ResoGlide-Linux-x64.deb` |
           | Fedora / RHEL x64 | `ResoGlide-Linux-x64.rpm` |
 
-          [Installation and GPU setup](https://github.com/DttHiper/ResoGlide/blob/v1.3.1/README.md) · [Kurulum ve GPU ayarları](https://github.com/DttHiper/ResoGlide/blob/v1.3.1/README.tr.md)
+          [Installation and GPU setup](https://github.com/DttHiper/ResoGlide/blob/v1.3.2/README.md) · [Kurulum ve GPU ayarları](https://github.com/DttHiper/ResoGlide/blob/v1.3.2/README.tr.md)
 
           ### SHA-256
 
