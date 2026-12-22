@@ -578,7 +578,6 @@ fn execute(
         *cache = None;
         *cache = Some(still::Runner::with_preference(lib.load(spec)?, pref));
     }
-    let trt_runs = resoglide_core::still::tensorrt_runs();
     let (output, provider) = cache
         .as_mut()
         .unwrap()
@@ -599,7 +598,6 @@ fn execute(
         }),
     }
     .map_err(|e| format!("batch_export:{e}"))?;
-    crate::gpu::completed(trt_runs, &provider);
     Ok(path)
 }
 

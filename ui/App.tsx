@@ -174,7 +174,9 @@ export default function App() {
 	const rifeReady = models.some((m) => m.id === "rife" && m.status === "ready");
 	const [processor, setProcessor] = useState<Processor>("auto");
 	const [hardware, setHardware] = useState<HardwareStatus>();
-	const gpu = hardware?.gpu;
+	const gpu = hardware?.available_providers.includes("DirectML")
+		? "DirectML"
+		: hardware?.gpu;
 	const [format, setFormat] = useState("png");
 	const [saved, setSaved] = useState("");
 	const [error, setError] = useState("");

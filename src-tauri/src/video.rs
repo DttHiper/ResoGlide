@@ -418,7 +418,6 @@ pub async fn process_video(
         crate::payload::private_config(&app.path().resource_dir().map_err(err)?)?;
         let start = history::now();
         let timer = Instant::now();
-        let trt_runs = resoglide_core::still::tensorrt_runs();
         let mut active_job = rec.job_id.clone();
         let result = (|| -> Reply<(String, Codecs)> {
             let report = |p: VideoProgress| {
@@ -512,7 +511,6 @@ pub async fn process_video(
             }
         })?;
         app.state::<Media>().set(1, &path, kind(&path).unwrap())?;
-        crate::gpu::completed(trt_runs, &provider);
         Ok(Some(Export {
             codecs,
             provider,

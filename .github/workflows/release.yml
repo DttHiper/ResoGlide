@@ -9,7 +9,7 @@ on:
       tag:
         description: Existing release tag (select the same tag as the workflow ref)
         required: true
-        default: v1.3.2
+        default: v1.3.3
 
 permissions:
   contents: read
@@ -115,17 +115,15 @@ jobs:
           echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
 
           cat > release-notes.md <<'EOF'
-          ## NVIDIA setup on Windows x64
+          ## GPU acceleration on Windows x64
 
-          - GPU settings can now check NVIDIA for the latest compatible CUDA Toolkit and cuDNN installers. Fresh installations prefer CUDA 13 when the GPU and driver support it. Working installations stay in place.
-          - With CUDA active, open GPU settings to check for TensorRT 10, review the version and download size, then install it for ResoGlide. Restart the app to load it. The current ONNX Runtime providers require TensorRT 10.
-          - ResoGlide removes verified older installations for the same CUDA family only after a job successfully uses the new TensorRT build. If the job falls back to CUDA or CPU, the previous installation stays on disk.
+          - ResoGlide uses DirectML for GPU inference on Windows. Previous CUDA selections are ignored. CPU fallback remains available.
+          - Linux still supports CUDA and TensorRT.
 
-          ## Windows x64 için NVIDIA kurulumu
+          ## Windows x64’te GPU hızlandırma
 
-          - GPU ayarlarından eksik CUDA Toolkit ve cuDNN bileşenlerinin en güncel uyumlu sürümlerini kontrol edebilirsiniz. İlk kurulumda ekran kartı ve sürücü destekliyorsa CUDA 13 seçilir. Çalışan kurulumlar korunur.
-          - CUDA etkinken GPU ayarlarında TensorRT 10 sürümlerini kontrol edin. Sürümü ve indirme boyutunu inceleyip kurulumu başlatın. Ardından ResoGlide’ı yeniden açın. Mevcut ONNX Runtime paketleri TensorRT 10 gerektirir.
-          - ResoGlide aynı CUDA ailesindeki doğrulanmış eski kurulumları ancak yeni TensorRT sürümüyle bir işlem başarıyla tamamlandığında temizler. İşlem CUDA veya CPU’ya geçerse önceki kurulum korunur.
+          - ResoGlide, Windows’ta yapay zekâ işlemlerini GPU’da çalıştırmak için DirectML kullanır. Önceki CUDA seçimleri yok sayılır. Gerektiğinde işlem CPU’da devam eder.
+          - Linux’ta CUDA ve TensorRT desteği devam eder.
 
           ## Downloads · İndirme
 
@@ -136,7 +134,7 @@ jobs:
           | Debian / Ubuntu x64 | `ResoGlide-Linux-x64.deb` |
           | Fedora / RHEL x64 | `ResoGlide-Linux-x64.rpm` |
 
-          [Installation and GPU setup](https://github.com/DttHiper/ResoGlide/blob/v1.3.2/README.md) · [Kurulum ve GPU ayarları](https://github.com/DttHiper/ResoGlide/blob/v1.3.2/README.tr.md)
+          [Installation and GPU setup](https://github.com/DttHiper/ResoGlide/blob/v1.3.3/README.md) · [Kurulum ve GPU ayarları](https://github.com/DttHiper/ResoGlide/blob/v1.3.3/README.tr.md)
 
           ### SHA-256
 

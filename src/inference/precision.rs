@@ -277,6 +277,7 @@ fn measure(model: &models::Verified, config: Config, shape: Shape, mode: Mode) -
     let mut session =
         super::build_profile(&model.bytes, config, dir.path(), shape, mode == Mode::Tuned)?;
     let result = benchmark(model, &mut session, shape, mode, config);
+    #[cfg(target_os = "linux")]
     if let Err(error) = &result
         && !crate::is_cancelled()
         && invalid_engine(&error.to_string())
@@ -293,6 +294,7 @@ fn measure(model: &models::Verified, config: Config, shape: Shape, mode: Mode) -
 }
 
 const UNSTABLE: &str = "Unstable sample timing";
+#[cfg(any(test, target_os = "linux"))]
 fn invalid_engine(error: &str) -> bool {
     !matches!(error, "Cancelled" | UNSTABLE)
 }
@@ -521,7 +523,7 @@ pub(crate) fn confirms(config: Config, providers: &str) -> bool {
     }
 }
 
-pub(crate) fn reject(model: &models::Verified, config: Config, shape: Shape, reason: &str) {
+pub(crate) fn reject(model: &models::Verified, config: Config, shape: Shape, _reason: &str) {
     if !matches!(
         config,
         Config::TensorRt { .. } | Config::Cuda { tf32: true, .. }
@@ -529,12 +531,13 @@ pub(crate) fn reject(model: &models::Verified, config: Config, shape: Shape, rea
     {
         return;
     }
+    #[cfg(target_os = "linux")]
     if let Config::TensorRt {
         device,
         vram_mib,
         fp16,
     } = config
-        && invalid_engine(reason)
+        && invalid_engine(_reason)
     {
         super::invalidate_trt_cache(&model.bytes, device, vram_mib, shape, fp16);
     }

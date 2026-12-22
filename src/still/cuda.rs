@@ -14,8 +14,6 @@ pub enum CudaTarget {
 #[derive(Debug, Default)]
 pub struct CudaCheck {
     pub version: Option<u32>,
-    pub driver_incompatible: bool,
-    pub legacy_cudnn: bool,
     pub toolkit: Option<String>,
     pub cudnn: Option<String>,
 }
@@ -41,8 +39,7 @@ impl CudaTarget {
         version / 1000 == self.number() && (self == Self::Legacy12 || version >= 12080)
     }
 
-    #[cfg(any(windows, target_os = "linux"))]
-    pub(super) fn check_runtime(self, runtime: &Library) -> Result<u32, String> {
+    fn check_runtime(self, runtime: &Library) -> Result<u32, String> {
         type Version = unsafe extern "system" fn(*mut i32) -> i32;
         let mut version = 0;
         // SAFETY: cudaRuntimeGetVersion writes one int and the runtime is held throughout.
@@ -58,8 +55,7 @@ impl CudaTarget {
         }
     }
 
-    #[cfg(any(windows, target_os = "linux"))]
-    pub(super) fn matches_cudnn(self, lib: &Library) -> bool {
+    fn matches_cudnn(self, lib: &Library) -> bool {
         // cuDNN 9 uses the same library name for both CUDA families.
         type Version = unsafe extern "system" fn() -> usize;
         // SAFETY: NVIDIA's cudnnGetCudartVersion has no arguments and returns size_t.
@@ -70,7 +66,6 @@ impl CudaTarget {
     }
 }
 
-#[cfg(target_os = "linux")]
 fn dependencies(major: CudaTarget) -> (CudaCheck, Vec<Library>) {
     linux_dependencies(
         major,
@@ -83,7 +78,6 @@ fn dependencies(major: CudaTarget) -> (CudaCheck, Vec<Library>) {
     )
 }
 
-#[cfg(any(target_os = "linux", test))]
 fn linux_dependencies<T>(
     major: CudaTarget,
     mut load: impl FnMut(&str) -> Option<T>,
@@ -144,24 +138,7 @@ fn linux_dependencies<T>(
     (check, libs)
 }
 
-#[cfg(windows)]
-use super::cuda_windows::dependencies;
-
-#[cfg(not(any(windows, target_os = "linux")))]
-fn dependencies(_: CudaTarget) -> (CudaCheck, Vec<Library>) {
-    (
-        CudaCheck {
-            version: None,
-            toolkit: Some("unsupported".into()),
-            cudnn: None,
-            ..Default::default()
-        },
-        vec![],
-    )
-}
-
-// Search all current 12.x toolkit directories first, even for an older cached ORT.
-// Discovery and activation must select the same set of libraries.
+// Allow older CUDA 12 releases only with the legacy cached runtime.
 fn probe_cuda12() -> (CudaCheck, Vec<Library>) {
     let current = dependencies(CudaTarget::V12);
     if current.0.toolkit.as_deref() == Some("cuda:version12") {
@@ -184,9 +161,7 @@ pub fn inspect_cuda_dependencies() -> Result<[CudaCheck; 2], String> {
         } else {
             dependencies(major).0
         };
-        check.driver_incompatible = !major.eligible(&probe);
-        check.legacy_cudnn = !probe.gpus.iter().any(|gpu| CudaTarget::V13.supports(gpu));
-        if check.driver_incompatible && check.toolkit.is_none() {
+        if !major.eligible(&probe) && check.toolkit.is_none() {
             check.toolkit = Some("cuda:driver13".into());
         }
         check

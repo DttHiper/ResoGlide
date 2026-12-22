@@ -1,9 +1,6 @@
 //! Provider policy is independent of the media pipeline and the UI preference wire format.
 pub use crate::hardware::RuntimeProfile;
-use crate::{
-    hardware::{Probe, VENDOR_INTEL},
-    tiles::WINDOW,
-};
+use crate::{hardware::Probe, tiles::WINDOW};
 use ort::ep::{CUDA, CoreML, DirectML, ExecutionProvider, MIGraphX, OpenVINO, TensorRT};
 use std::{path::Path, sync::OnceLock};
 
@@ -164,10 +161,17 @@ pub(crate) fn capabilities() -> &'static Capabilities {
                 _ => None,
             };
         }
-        if let Some(PackagedProvider::Cuda(major)) = packaged {
-            probe.gpus.retain(|gpu| major.supports(gpu));
-        }
-        let nvidia = x64 && matches!(packaged, None | Some(PackagedProvider::Cuda(_)));
+        #[cfg(target_os = "linux")]
+        let nvidia = match packaged {
+            Some(PackagedProvider::Cuda(major)) => {
+                probe.gpus.retain(|gpu| major.supports(gpu));
+                linux_x64
+            }
+            None => linux_x64,
+            _ => false,
+        };
+        #[cfg(not(target_os = "linux"))]
+        let nvidia = false;
         Capabilities {
             apple_silicon,
             windows_x64,
@@ -206,7 +210,9 @@ pub(crate) fn capabilities() -> &'static Capabilities {
             } else {
                 Ok(false)
             },
-            openvino: if x64 && matches!(packaged, None | Some(PackagedProvider::OpenVino(None))) {
+            openvino: if linux_x64
+                && matches!(packaged, None | Some(PackagedProvider::OpenVino(None)))
+            {
                 OpenVINO::default()
                     .is_available()
                     .map_err(|e| e.to_string())
@@ -311,6 +317,7 @@ impl Capabilities {
         self.probe.gpus.iter().find(|gpu| gpu.id == device)
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn cuda_driver(&self) -> u32 {
         self.probe.cuda_driver.unwrap_or(0)
     }
@@ -345,6 +352,13 @@ impl Capabilities {
                 support_flag(&self.coreml)
             );
         }
+        if self.windows_x64 {
+            return format!(
+                "{} · adapter={adapter} · ORT CPU=yes DML={}",
+                std::env::consts::ARCH,
+                support_flag(&self.directml),
+            );
+        }
         let mut drivers = Vec::new();
         match (self.probe.cuda_driver, &self.probe.driver_note) {
             (Some(v), _) => drivers.push(format!("CUDA {}.{}", v / 1000, (v % 1000) / 10)),
@@ -357,9 +371,6 @@ impl Capabilities {
                 (None, Some(note)) => drivers.push(note.clone()),
                 (None, None) => {}
             }
-        }
-        if let Some(version) = crate::still::TRT_VERSION.get() {
-            drivers.push(format!("TensorRT {version}"));
         }
         let driver = if drivers.is_empty() {
             "none".into()
@@ -381,30 +392,21 @@ impl Capabilities {
         } else {
             support_flag(&self.openvino)
         };
-        if self.windows_x64 {
-            format!(
-                "{} · adapter={adapter} · driver={driver} · ORT CPU=yes CUDA={} TRT={trt} DML={} OpenVINO={ov}",
-                std::env::consts::ARCH,
-                support_flag(&self.cuda),
-                support_flag(&self.directml),
-            )
-        } else {
-            let mgx = match &self.migraphx {
-                Ok(true) => {
-                    if self.probe.migraphx_libs {
-                        "yes(libs=yes)"
-                    } else {
-                        "yes(libs=no)"
-                    }
+        let mgx = match &self.migraphx {
+            Ok(true) => {
+                if self.probe.migraphx_libs {
+                    "yes(libs=yes)"
+                } else {
+                    "yes(libs=no)"
                 }
-                other => support_flag(other),
-            };
-            format!(
-                "{} · adapter={adapter} · driver={driver} · ORT CPU=yes CUDA={} TRT={trt} MIGraphX={mgx} OpenVINO={ov}",
-                std::env::consts::ARCH,
-                support_flag(&self.cuda),
-            )
-        }
+            }
+            other => support_flag(other),
+        };
+        format!(
+            "{} · adapter={adapter} · driver={driver} · ORT CPU=yes CUDA={} TRT={trt} MIGraphX={mgx} OpenVINO={ov}",
+            std::env::consts::ARCH,
+            support_flag(&self.cuda),
+        )
     }
 
     pub fn summary(&self) -> HardwareSummary {
@@ -412,19 +414,19 @@ impl Capabilities {
         if matches!(self.coreml, Ok(true)) {
             available_providers.push("Core ML".into());
         }
-        if matches!(self.tensorrt, Ok(true)) && self.probe.tensorrt_libs {
+        if self.linux_x64 && matches!(self.tensorrt, Ok(true)) && self.probe.tensorrt_libs {
             available_providers.push("TensorRT".into());
         }
-        if matches!(self.cuda, Ok(true)) {
+        if self.linux_x64 && matches!(self.cuda, Ok(true)) {
             available_providers.push("CUDA".into());
         }
         if matches!(self.directml, Ok(true)) {
             available_providers.push("DirectML".into());
         }
-        if matches!(self.migraphx, Ok(true)) && self.probe.migraphx_libs {
+        if self.linux_x64 && matches!(self.migraphx, Ok(true)) && self.probe.migraphx_libs {
             available_providers.push("MIGraphX".into());
         }
-        if self.openvino_mode().is_some() {
+        if self.linux_x64 && self.openvino_mode().is_some() {
             available_providers.push("OpenVINO GPU".into());
         }
         let gpu_plan = self.select(Preference::GpuWithCpu, (1280, 720, 1));
@@ -481,103 +483,6 @@ impl Capabilities {
                 let mut reasons: Vec<String> = Vec::new();
                 let mut candidates: Vec<Config> = Vec::new();
 
-                // 1. NVIDIA CUDA / TensorRT (eligible NVIDIA GPUs).
-                if !self.probe.gpus.is_empty() {
-                    if let Some(v) = self.probe.cuda_driver
-                        && v < 12000
-                    {
-                        reasons.push(format!(
-                            "NVIDIA driver CUDA {}.{} < 12.0 required by runtime",
-                            v / 1000,
-                            (v % 1000) / 10
-                        ));
-                    } else if let Some(gpu) = self
-                        .probe
-                        .gpus
-                        .iter()
-                        .filter(|g| g.supports_cuda12())
-                        .max_by_key(|g| {
-                            (
-                                g.vram_bytes >= (2048 << 20),
-                                g.has_tensor_cores(),
-                                g.cc,
-                                g.vram_bytes,
-                                std::cmp::Reverse(g.id),
-                            )
-                        })
-                    {
-                        if fixed
-                            && gpu.supports_tensorrt10()
-                            && self.probe.tensorrt_libs
-                            && matches!(self.tensorrt, Ok(true))
-                            && matches!(self.cuda, Ok(true))
-                        {
-                            candidates.push(Config::TensorRt {
-                                fp16: false,
-                                device: gpu.id,
-                                vram_mib: gpu.vram_mib(),
-                            });
-                            candidates.push(Config::Cuda {
-                                tf32: false,
-                                device: gpu.id,
-                                fixed: true,
-                                mem_limit_mib: cuda_mem_limit_mib(gpu.vram_mib()),
-                            });
-                            candidates.push(Config::Cuda {
-                                tf32: false,
-                                device: gpu.id,
-                                fixed: false,
-                                mem_limit_mib: cuda_mem_limit_mib(gpu.vram_mib()),
-                            });
-                        } else {
-                            match &self.cuda {
-                                Ok(true) => {
-                                    if fixed {
-                                        candidates.push(Config::Cuda {
-                                            tf32: false,
-                                            device: gpu.id,
-                                            fixed: true,
-                                            mem_limit_mib: cuda_mem_limit_mib(gpu.vram_mib()),
-                                        });
-                                    }
-                                    candidates.push(Config::Cuda {
-                                        tf32: false,
-                                        device: gpu.id,
-                                        fixed: false,
-                                        mem_limit_mib: cuda_mem_limit_mib(gpu.vram_mib()),
-                                    });
-                                }
-                                Ok(false) => {
-                                    reasons.push("CUDA unavailable in loaded runtime".into())
-                                }
-                                Err(e) => {
-                                    reasons.push(format!("CUDA capability query failed: {e}"))
-                                }
-                            }
-                        }
-                    } else {
-                        let g = &self.probe.gpus[0];
-                        reasons.push(format!(
-                            "NVIDIA {} (sm_{}.{}, {} MiB) unsupported by CUDA 12",
-                            g.name,
-                            g.cc.0,
-                            g.cc.1,
-                            g.vram_mib()
-                        ));
-                    }
-                } else if let Some(note) = &self.probe.driver_note {
-                    reasons.push(format!("NVIDIA CUDA driver unavailable ({note})"));
-                } else if self.probe.nvidia_present {
-                    reasons.push("NVIDIA adapter detected without CUDA driver".into());
-                } else if matches!(self.cuda, Ok(true))
-                    && !self.windows_x64
-                    && !self.probe.amd_present
-                    && !self.probe.intel_present
-                {
-                    reasons.push("no NVIDIA GPU or CUDA driver detected".into());
-                }
-
-                // 2. Windows x64 DirectML and Intel OpenVINO GPU.
                 if self.windows_x64 {
                     let best_dml = self
                         .probe
@@ -593,74 +498,29 @@ impl Capabilities {
                                 std::cmp::Reverse(a.id),
                             )
                         });
-                    let best_intel = self
-                        .probe
-                        .intel_gpus
-                        .iter()
-                        .max_by_key(|g| (g.discrete, g.vram_bytes, std::cmp::Reverse(g.index)));
-                    let ov_mode = self.openvino_mode();
-                    let dml_ok = matches!(self.directml, Ok(true));
-
-                    let push_dml = |list: &mut Vec<Config>, a: &crate::hardware::DxgiAdapter| {
-                        if fixed {
-                            list.push(Config::DirectMl {
+                    match best_dml {
+                        Some(a) if matches!(self.directml, Ok(true)) => {
+                            if fixed {
+                                candidates.push(Config::DirectMl {
+                                    device: a.id,
+                                    fixed: true,
+                                    discrete: a.is_discrete(),
+                                });
+                            }
+                            candidates.push(Config::DirectMl {
                                 device: a.id,
-                                fixed: true,
+                                fixed: false,
                                 discrete: a.is_discrete(),
                             });
                         }
-                        list.push(Config::DirectMl {
-                            device: a.id,
-                            fixed: false,
-                            discrete: a.is_discrete(),
-                        });
-                    };
-                    let push_ov =
-                        |list: &mut Vec<Config>, g: &crate::hardware::IntelGpu, plugin: bool| {
-                            if fixed {
-                                list.push(Config::OpenVino {
-                                    gpu_index: g.index,
-                                    fixed: true,
-                                    plugin,
-                                });
-                            }
-                            list.push(Config::OpenVino {
-                                gpu_index: g.index,
-                                fixed: false,
-                                plugin,
-                            });
-                        };
-
-                    // If the top DirectML hardware adapter is Intel and OpenVINO GPU is available,
-                    // prefer OpenVINO GPU and keep DirectML as fallback; otherwise prefer the stronger
-                    // discrete DirectML GPU (e.g. AMD Radeon) and keep OpenVINO GPU as secondary fallback.
-                    match (best_dml, best_intel, ov_mode) {
-                        (Some(dml), Some(intel), Some(plugin)) if dml.vendor_id == VENDOR_INTEL => {
-                            push_ov(&mut candidates, intel, plugin);
-                            if dml_ok {
-                                push_dml(&mut candidates, dml);
-                            }
-                        }
-                        (Some(dml), Some(intel), Some(plugin)) => {
-                            if dml_ok {
-                                push_dml(&mut candidates, dml);
-                            }
-                            push_ov(&mut candidates, intel, plugin);
-                        }
-                        (Some(dml), _, _) if dml_ok => {
-                            push_dml(&mut candidates, dml);
-                        }
-                        (_, Some(intel), Some(plugin)) => {
-                            push_ov(&mut candidates, intel, plugin);
-                        }
-                        (Some(_), _, _) => {
+                        Some(_) => {
                             if let Err(e) = &self.directml {
                                 reasons.push(format!("DirectML capability query failed: {e}"));
-                            } else if candidates.is_empty() {
+                            } else {
                                 reasons.push("DirectML unavailable in loaded runtime".into());
                             }
                         }
-                        (None, _, _) if candidates.is_empty() => {
+                        None => {
                             if let Some(note) = &self.probe.dxgi_note {
                                 reasons.push(format!("Windows DXGI enumeration failed ({note})"));
                             } else if !self.probe.dxgi_adapters.is_empty()
@@ -670,23 +530,115 @@ impl Capabilities {
                                     "only software display adapter detected (DirectML requires hardware GPU)"
                                         .into(),
                                 );
-                            } else if self.probe.amd_present || self.probe.intel_present {
+                            } else if self.probe.amd_present
+                                || self.probe.intel_present
+                                || self.probe.nvidia_present
+                            {
                                 reasons.push(
                                     "no DirectML-compatible hardware GPU with sufficient memory detected"
                                         .into(),
                                 );
-                            } else if dml_ok {
+                            } else {
                                 reasons.push("no hardware GPU detected for DirectML".into());
-                            } else if matches!(self.cuda, Ok(true)) {
-                                reasons.push("no NVIDIA GPU or CUDA driver detected".into());
                             }
                         }
-                        _ => {}
                     }
-                }
+                } else if self.linux_x64 {
+                    // Linux prefers eligible NVIDIA GPUs.
+                    if !self.probe.gpus.is_empty() {
+                        if let Some(v) = self.probe.cuda_driver
+                            && v < 12000
+                        {
+                            reasons.push(format!(
+                                "NVIDIA driver CUDA {}.{} < 12.0 required by runtime",
+                                v / 1000,
+                                (v % 1000) / 10
+                            ));
+                        } else if let Some(gpu) = self
+                            .probe
+                            .gpus
+                            .iter()
+                            .filter(|g| g.supports_cuda12())
+                            .max_by_key(|g| {
+                                (
+                                    g.vram_bytes >= (2048 << 20),
+                                    g.has_tensor_cores(),
+                                    g.cc,
+                                    g.vram_bytes,
+                                    std::cmp::Reverse(g.id),
+                                )
+                            })
+                        {
+                            if fixed
+                                && gpu.supports_tensorrt10()
+                                && self.probe.tensorrt_libs
+                                && matches!(self.tensorrt, Ok(true))
+                                && matches!(self.cuda, Ok(true))
+                            {
+                                candidates.push(Config::TensorRt {
+                                    fp16: false,
+                                    device: gpu.id,
+                                    vram_mib: gpu.vram_mib(),
+                                });
+                                candidates.push(Config::Cuda {
+                                    tf32: false,
+                                    device: gpu.id,
+                                    fixed: true,
+                                    mem_limit_mib: cuda_mem_limit_mib(gpu.vram_mib()),
+                                });
+                                candidates.push(Config::Cuda {
+                                    tf32: false,
+                                    device: gpu.id,
+                                    fixed: false,
+                                    mem_limit_mib: cuda_mem_limit_mib(gpu.vram_mib()),
+                                });
+                            } else {
+                                match &self.cuda {
+                                    Ok(true) => {
+                                        if fixed {
+                                            candidates.push(Config::Cuda {
+                                                tf32: false,
+                                                device: gpu.id,
+                                                fixed: true,
+                                                mem_limit_mib: cuda_mem_limit_mib(gpu.vram_mib()),
+                                            });
+                                        }
+                                        candidates.push(Config::Cuda {
+                                            tf32: false,
+                                            device: gpu.id,
+                                            fixed: false,
+                                            mem_limit_mib: cuda_mem_limit_mib(gpu.vram_mib()),
+                                        });
+                                    }
+                                    Ok(false) => {
+                                        reasons.push("CUDA unavailable in loaded runtime".into())
+                                    }
+                                    Err(e) => {
+                                        reasons.push(format!("CUDA capability query failed: {e}"))
+                                    }
+                                }
+                            }
+                        } else {
+                            let g = &self.probe.gpus[0];
+                            reasons.push(format!(
+                                "NVIDIA {} (sm_{}.{}, {} MiB) unsupported by CUDA 12",
+                                g.name,
+                                g.cc.0,
+                                g.cc.1,
+                                g.vram_mib()
+                            ));
+                        }
+                    } else if let Some(note) = &self.probe.driver_note {
+                        reasons.push(format!("NVIDIA CUDA driver unavailable ({note})"));
+                    } else if self.probe.nvidia_present {
+                        reasons.push("NVIDIA adapter detected without CUDA driver".into());
+                    } else if matches!(self.cuda, Ok(true))
+                        && !self.probe.amd_present
+                        && !self.probe.intel_present
+                    {
+                        reasons.push("no NVIDIA GPU or CUDA driver detected".into());
+                    }
 
-                // 3. Linux x64 AMD MIGraphX and Intel OpenVINO GPU (legacy ROCm EP is removed in ORT 1.23).
-                if self.linux_x64 {
                     let best_amd = self
                         .probe
                         .amd_gpus
@@ -1408,9 +1360,7 @@ mod tests {
     fn nvidia_retry_chain_and_kernel_evidence() {
         let caps = mock_nvidia(
             Probe {
-                adapter: Some(
-                    "NVIDIA GeForce RTX 4070 (sm_8.9, 12288 MiB, tensor_cores=yes)".into(),
-                ),
+                adapter: Some("NVIDIA GeForce RTX 4070".into()),
                 nvidia_present: true,
                 cuda_driver: Some(12080),
                 gpus: vec![gpu(0, "NVIDIA GeForce RTX 4070", (8, 9), 12288)],
@@ -1529,7 +1479,7 @@ mod tests {
     }
 
     #[test]
-    fn windows_directml_and_openvino_selection_and_mixed_gpu_ranking() {
+    fn windows_uses_only_directml_on_mixed_gpus() {
         // Mixed Windows laptop: Intel iGPU (id 0) + AMD discrete Radeon (id 1) + WARP software (id 2).
         let mixed_amd = mock_windows(
             Probe {
@@ -1593,25 +1543,11 @@ mod tests {
         );
         assert_eq!(
             plan.retry("execution", "dml device lost"),
-            Some("retry_openvino")
+            Some("retry_cpu")
         );
-        assert_eq!(
-            plan.config,
-            Config::OpenVino {
-                gpu_index: 0,
-                fixed: true,
-                plugin: true
-            }
-        );
-        assert_eq!(
-            plan.retry("execution", "ov fixed err"),
-            Some("retry_dynamic")
-        );
-        assert_eq!(plan.retry("execution", "ov fail"), Some("retry_cpu"));
         assert_eq!(plan.config, Config::Cpu);
         assert_eq!(plan.retry("execution", "cpu fail"), None);
 
-        // Intel Arc discrete with OpenVINO external plugin + DirectML: OpenVINO GPU first, DirectML fallback.
         let intel_arc = mock_windows(
             Probe {
                 intel_present: true,
@@ -1651,17 +1587,8 @@ mod tests {
             Ok(true),
             Ok(false),
         );
-        let mut plan = intel_arc.select(Preference::Automatic, PHOTO);
-        assert_eq!(
-            plan.config,
-            Config::OpenVino {
-                gpu_index: 1,
-                fixed: true,
-                plugin: true
-            }
-        );
-        assert_eq!(plan.retry("init", "ov fixed err"), Some("retry_dynamic"));
-        assert_eq!(plan.retry("init", "ov plugin err"), Some("retry_directml"));
+        assert_eq!(intel_arc.summary().available_providers, ["CPU", "DirectML"]);
+        let plan = intel_arc.select(Preference::Automatic, PHOTO);
         assert_eq!(
             plan.config,
             Config::DirectMl {
@@ -1695,12 +1622,13 @@ mod tests {
         assert_eq!(plan.config, Config::Cpu);
         assert!(plan.reason.contains("software display adapter"));
 
-        // NVIDIA CUDA 12 still takes precedence over DirectML on Windows mixed systems.
+        // Even a runtime that advertises NVIDIA providers must use the discrete DXGI adapter.
         let nv_plus_igpu = mock_windows(
             Probe {
                 nvidia_present: true,
                 intel_present: true,
                 cuda_driver: Some(12080),
+                tensorrt_libs: true,
                 gpus: vec![gpu(0, "NVIDIA GeForce RTX 4070", (8, 9), 12288)],
                 dxgi_adapters: vec![
                     dxgi(0, "Intel(R) UHD Graphics", VENDOR_INTEL, 128, 8192, false),
@@ -1716,19 +1644,38 @@ mod tests {
                 ..Probe::default()
             },
             Ok(true),
-            Ok(false),
+            Ok(true),
             Ok(true),
             Ok(false),
         );
+        let summary = nv_plus_igpu.summary();
+        assert_eq!(summary.available_providers, ["CPU", "DirectML"]);
+        assert!(!summary.diagnostics.contains("CUDA"));
+        assert!(!summary.diagnostics.contains("TRT"));
         assert_eq!(
-            nv_plus_igpu.select(Preference::Automatic, PHOTO).config,
-            Config::Cuda {
-                tf32: false,
-                device: 0,
-                fixed: true,
-                mem_limit_mib: 2048
-            }
+            nv_plus_igpu.probe.runtime_profile(true, false),
+            RuntimeProfile::WindowsDirectMl
         );
+        assert_eq!(
+            nv_plus_igpu.probe.runtime_profile(false, true),
+            RuntimeProfile::NvidiaCuda
+        );
+        for preference in [Preference::Automatic, Preference::GpuWithCpu] {
+            let mut plan = nv_plus_igpu.select(preference, PHOTO);
+            assert_eq!(
+                plan.config,
+                Config::DirectMl {
+                    device: 1,
+                    fixed: true,
+                    discrete: true
+                }
+            );
+            assert_eq!(
+                plan.retry("execution", "fixed failed"),
+                Some("retry_dynamic")
+            );
+            assert_eq!(plan.retry("execution", "device lost"), Some("retry_cpu"));
+        }
     }
 
     #[test]
@@ -1873,9 +1820,9 @@ mod tests {
     }
 
     #[test]
-    fn windows_nvidia_is_reported_and_uses_directml_when_cuda_ep_absent() {
+    fn windows_reports_nvidia_and_directml_availability() {
         let probe = Probe {
-            adapter: Some("NVIDIA GeForce RTX 4070 (sm_8.9, 12288 MiB, tensor_cores=yes)".into()),
+            adapter: Some("NVIDIA GeForce RTX 4070".into()),
             nvidia_present: true,
             cuda_driver: Some(12060),
             gpus: vec![gpu(0, "NVIDIA GeForce RTX 4070", (8, 9), 12288)],
@@ -1914,10 +1861,10 @@ mod tests {
             cpu_summary
                 .notes
                 .iter()
-                .any(|n| n.contains("CUDA unavailable"))
+                .any(|n| n.contains("DirectML unavailable"))
         );
 
-        // DirectML runtime accelerates NVIDIA GPUs automatically when CUDA EP is absent.
+        // DirectML runtime accelerates NVIDIA GPUs automatically.
         let dml_caps = Capabilities {
             directml: Ok(true),
             ..cpu_only

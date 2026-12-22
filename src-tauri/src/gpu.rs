@@ -1,12 +1,7 @@
 //! GPU selection is applied once per process, before the first ORT session.
 mod archive;
-#[cfg(any(windows, test))]
-mod installer;
 mod plan;
 mod system;
-mod tensorrt;
-pub(crate) use tensorrt::completed;
-
 use crate::{
     Reply, assets,
     updater::{JobKind, MaintenanceGate},
@@ -53,11 +48,6 @@ enum Selection {
 
 #[derive(Serialize)]
 pub struct Status {
-    windows: bool,
-    trt_supported: bool,
-    trt_version: Option<String>,
-    trt_pending: bool,
-    trt_failed: bool,
     active: Option<Kind>,
     selected: Kind,
     restart: bool,
@@ -80,7 +70,7 @@ fn supported() -> bool {
         feature = "packaged",
         not(feature = "host-runtime"),
         target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
+        target_os = "linux"
     ))
 }
 
@@ -127,11 +117,7 @@ impl Selection {
             Self::Cuda(variant) => {
                 let package = Package::get(OS, *variant).ok_or(INVALID)?;
                 let path = package.library(root)?;
-                still::init_cuda_runtime(&path, cache, variant.target())?;
-                if still::supports_tensorrt_setup() {
-                    tensorrt::activate(root, *variant);
-                }
-                Ok(())
+                still::init_cuda_runtime(&path, cache, variant.target())
             }
             Self::System(link) => {
                 link.verify()?;
@@ -196,13 +182,7 @@ pub fn status(app: &AppHandle) -> Option<Status> {
         None
     };
     let next = saved.unwrap_or_default();
-    let (trt_version, trt_pending, trt_failed) = tensorrt::status();
     Some(Status {
-        trt_supported: still::supports_tensorrt_setup(),
-        trt_version,
-        trt_pending,
-        trt_failed,
-        windows: cfg!(windows),
         active: active.map(|(s, _)| s.kind()),
         selected: next.kind(),
         restart: active.is_some_and(|(s, _)| *s != next) && issue.is_none(),
@@ -214,49 +194,32 @@ pub fn status(app: &AppHandle) -> Option<Status> {
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Downloads {
-    toolkit_release: Option<[u32; 3]>,
-    cudnn_release: Option<[u32; 3]>,
     cuda_version: Option<u32>,
     variant: Variant,
-    toolkit: u64,
-    cudnn: u64,
     runtime: u64,
 }
 
-fn requirements(dir: &Path, online: bool) -> Reply<Downloads> {
-    let plan = plan::requirements(dir)?;
-    #[cfg(windows)]
-    if online {
-        return installer::latest(plan);
-    }
-    #[cfg(not(windows))]
-    let _ = online;
-    Ok(plan)
-}
-
 #[tauri::command]
-pub async fn gpu_requirements(app: AppHandle, online: bool) -> Reply<Downloads> {
+pub async fn gpu_requirements(app: AppHandle) -> Reply<Downloads> {
     if !supported() {
         return Err("unsupported".into());
     }
-    tauri::async_runtime::spawn_blocking(move || requirements(&root(&app)?, online))
+    tauri::async_runtime::spawn_blocking(move || plan::requirements(&root(&app)?))
         .await
         .map_err(|_| "runtime")?
 }
 
 #[derive(Clone, Serialize)]
 struct Progress {
-    part: &'static str,
     phase: &'static str,
     received: u64,
     total: u64,
 }
 
-fn stage(app: &AppHandle, part: &'static str, phase: &'static str, received: u64, total: u64) {
+fn stage(app: &AppHandle, phase: &'static str, received: u64, total: u64) {
     let _ = app.emit(
         "gpu-progress",
         Progress {
-            part,
             phase,
             received,
             total,
@@ -264,14 +227,14 @@ fn stage(app: &AppHandle, part: &'static str, phase: &'static str, received: u64
     );
 }
 
-fn progress<'a>(app: &'a AppHandle, part: &'static str, total: u64) -> impl FnMut(u64) + 'a {
-    stage(app, part, "download", 0, total);
+fn progress<'a>(app: &'a AppHandle, total: u64) -> impl FnMut(u64) + 'a {
+    stage(app, "download", 0, total);
     let mut last = 0;
     move |received| {
         if received == total {
-            stage(app, part, "check", received, total);
+            stage(app, "check", received, total);
         } else if received - last >= 1024 * 1024 {
-            stage(app, part, "download", received, total);
+            stage(app, "download", received, total);
             last = received;
         }
     }
@@ -294,33 +257,11 @@ fn install_lock(dir: &Path) -> Reply<File> {
     Ok(lock)
 }
 
-fn trt_target(dir: &Path) -> Reply<Variant> {
-    if !supported() || !still::supports_tensorrt_setup() {
-        return Err("unsupported".into());
-    }
-    let variant = STARTUP
-        .get()
-        .and_then(|(s, _)| s.variant())
-        .ok_or("unsupported")?;
-    if Selection::read(dir)?.variant() != Some(variant) {
-        return Err("cuda:rescan".into());
-    }
-    Ok(variant)
-}
-
-#[tauri::command]
-pub async fn tensorrt_requirements(app: AppHandle) -> Reply<tensorrt::Offer> {
-    tauri::async_runtime::spawn_blocking(move || tensorrt::lookup(trt_target(&root(&app)?)?))
-        .await
-        .map_err(|_| "runtime")?
-}
-
 #[tauri::command]
 pub async fn gpu_runtime(
     app: AppHandle,
     action: Kind,
     approved: Option<Downloads>,
-    tensor: Option<tensorrt::Offer>,
 ) -> Reply<Status> {
     tauri::async_runtime::spawn_blocking(move || {
         if !supported() {
@@ -336,34 +277,22 @@ pub async fn gpu_runtime(
         CANCEL.store(false, Ordering::Relaxed);
         let selected = match action {
             Kind::Default => Some(Selection::Default),
-            Kind::Cuda if tensor.is_some() => {
-                let variant = trt_target(&dir)?;
-                tensorrt::install(&app, &dir, variant, tensor.ok_or(INVALID)?)?;
-                None
-            }
             Kind::Cuda => {
                 let preview = approved.ok_or("cuda:rescan")?;
-                let current = requirements(&dir, true)?;
+                let current = plan::requirements(&dir)?;
                 if !preview.allows(&current) {
                     return Err("cuda:rescan".into());
                 }
                 let package = Package::get(OS, current.variant).ok_or(INVALID)?;
-                #[cfg(windows)]
-                installer::install(&app, &dir, &current)?;
                 if current.runtime > 0 {
-                    package.install(
-                        &dir,
-                        true,
-                        &CANCEL,
-                        progress(&app, "runtime", package.bytes()),
-                    )?;
+                    package.install(&dir, true, &CANCEL, progress(&app, package.bytes()))?;
                 } else {
-                    stage(&app, "runtime", "check", 0, 0);
+                    stage(&app, "check", 0, 0);
                     package.install(&dir, false, &CANCEL, |_| {})?;
                 }
                 Some(Selection::Cuda(current.variant))
             }
-            Kind::Migraphx | Kind::Openvino if OS == "linux" => {
+            Kind::Migraphx | Kind::Openvino => {
                 let file = app
                     .dialog()
                     .file()
@@ -375,7 +304,6 @@ pub async fn gpu_runtime(
                 })
                 .transpose()?
             }
-            _ => return Err("unsupported".into()),
         };
         if let Some(selected) = selected {
             if CANCEL.load(Ordering::Relaxed) {

@@ -16,6 +16,7 @@ pub enum Action {
 
 #[derive(Serialize)]
 pub struct Report {
+    #[cfg(target_os = "linux")]
     gpu: Option<crate::gpu::Status>,
     host_runtime: bool,
     platform: &'static str,
@@ -238,6 +239,7 @@ pub async fn dependencies(app: AppHandle, action: Action) -> Reply<Report> {
                 }
             });
         Ok(Report {
+            #[cfg(target_os = "linux")]
             gpu: crate::gpu::status(app),
             host_runtime: cfg!(feature = "host-runtime"),
             platform: std::env::consts::OS,

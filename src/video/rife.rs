@@ -496,7 +496,6 @@ impl RifeSession {
             );
         }
         check_cancelled()?;
-        crate::still::record_tensorrt(self.plan.config);
         Ok(())
     }
 }

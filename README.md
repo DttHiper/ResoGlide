@@ -35,7 +35,7 @@
 - **Still images & animations** — Work with PNG, JPEG, 24-bit BMP, GIF and WebP files, including animated WebP. Compare the original and the result with a slider or process up to 100 files in a batch. ResoGlide saves your queue and history locally.
 - **Video workspace** — Upscale MP4, MOV, WebM and MKV videos by 2× or 4×. Use **RIFE v4.25 Lite** to interpolate frames at up to 120 FPS for constant or variable frame rates (CFR and VFR). Only **RealBasicVSR** upscales video. If acceleration fails, the same models can run on CPU. It preserves audio and lets you resume interrupted jobs from lossless checkpoints. Hardware support includes VideoToolbox, NVDEC/NVENC, QSV, AMF and VA-API.
 - **AI models** — Three FP32 Real-ESRGAN ONNX models (`x4plus Anime 6B`, `x2plus`, `x4plus`) upscale images and animations. **RIFE v4.25 Lite** (`rife_v4.25_lite.onnx`) handles video frame interpolation.
-- **Hardware acceleration** — Choose **Automatic**, **GPU + CPU** or **CPU only**. Depending on your system, ResoGlide can use Core ML, TensorRT/CUDA, DirectML, MIGraphX or OpenVINO.
+- **Hardware acceleration** — Choose **Automatic**, **GPU + CPU** or **CPU only**. ResoGlide uses DirectML on Windows, Core ML on Apple Silicon and CUDA, TensorRT, MIGraphX or OpenVINO on Linux.
 
 > **Supported platforms:** macOS Apple Silicon (arm64), Windows x64, and Linux x64. Intel macOS is not supported.
 > **Note:** AI enhancement may invent details that were not in the original media.
@@ -71,31 +71,28 @@ The macOS app is not notarized, and the Windows installer has no Authenticode si
 In **Automatic** mode, ResoGlide uses a compatible GPU when available and falls back to the CPU if needed. The status bar shows the processor used for inference, including CPU fallback. Video decoding and encoding can use different hardware. Open the status bar to see them separately.
 
 - **macOS (Apple Silicon)** — Core ML works out of the box.
-- **Windows (x64)** — The installer includes ONNX Runtime DirectML 1.23.0 and DirectML 1.15.4. Compatible NVIDIA, AMD and Intel GPUs need no additional GPU package. A DirectX 12 driver and the x64 Visual C++ v14 runtime are required.
+- **Windows (x64)** — The installer includes ONNX Runtime DirectML 1.23.0 and DirectML 1.15.4. Compatible NVIDIA, AMD and Intel GPUs need no additional GPU package. A DirectX 12 driver and the x64 Visual C++ v14 runtime are required. Windows ignores earlier CUDA selections and leaves existing installations untouched. If DirectML fails, processing falls back to the CPU.
 - **Linux (x64)** — Both the `.deb` and `.rpm` packages include the CPU build of ONNX Runtime 1.23.2. GPU support is optional.
 
-On Windows and Linux, **Settings** and the processor panel show the loaded runtime. Select **NVIDIA CUDA** to manage GPU options. When CUDA is active, the button reads **GPU settings**. Opening the panel does not start a download.
+### Optional GPU setup on Linux
+
+On Linux, **Settings** and the processor panel show the loaded runtime. Select **NVIDIA CUDA** to manage GPU options. When CUDA is active, the button reads **GPU settings**. Opening the panel does not start a download.
 
 ResoGlide checks the GPU, driver, installed CUDA libraries (12.8 or later in the 12.x series, or 13.x), and a matching cuDNN 9 build. The driver alone cannot identify the installed toolkit. With two working setups, ResoGlide keeps the current verified selection, then prefers a verified cache, then CUDA 13. An existing compatible ONNX Runtime 1.23.2 cache for CUDA 12 still works offline.
 
-- **NVIDIA (Windows)** — CUDA is optional. You can keep using DirectML immediately.
-  1. Select **Check latest NVIDIA versions**. ResoGlide checks NVIDIA’s [CUDA](https://developer.nvidia.com/cuda-downloads) and [cuDNN](https://developer.nvidia.com/cudnn-downloads) listings for missing components. A fresh installation prefers the latest CUDA 13.x network installer when the GPU and driver support it, otherwise CUDA 12.x. Existing working toolkits stay in place. ResoGlide selects the latest matching cuDNN 9 release for Windows x64, keeping 9.10.2 for GPUs below compute capability 7.5. Review the versions and select **Install missing components**. ResoGlide verifies the file size and NVIDIA signature before launch. The size on the button excludes additional files fetched by the CUDA installer.
-  2. Follow the Windows and NVIDIA prompts. To keep the current driver, choose Custom in CUDA setup and deselect the driver. In cuDNN setup, choose the package for the CUDA family shown in GPU settings (12.x or 13.x). The minor version in the installer can differ. ResoGlide checks the libraries again after each step.
-  3. Cancel ResoGlide downloads in the app and NVIDIA installation in its own window. Reopen GPU settings to retry an interrupted setup. For custom installations, check `CUDA_PATH`, `CUDNN_PATH` and `PATH`.
-  4. Optional on Turing or newer GPUs (compute capability 7.5+). After restarting with CUDA active, open **GPU settings → Check TensorRT versions**. Review the latest compatible TensorRT 10 build and download size, then select **Install TensorRT**. Allow 7 GB of free space. ResoGlide verifies NVIDIA’s Windows x64 package for your CUDA family and installs the libraries and license in its local data folder. Restart again to load them. No Python installation or system PATH change is needed. Use the same button to check for updates. CUDA remains available if TensorRT fails to load. After the new version successfully processes a job using TensorRT, ResoGlide removes verified older installations for the same CUDA family in the background. CUDA or CPU fallback keeps the previous files.
 - **NVIDIA (Linux)** — Make the CUDA 12 or 13 libraries and matching cuDNN 9 available to the system loader. If a library is missing, install it through your system and choose **Recheck**.
-- **ONNX Runtime (Windows and Linux)** — If only the Microsoft package is missing, select **Download ONNX Runtime**. ResoGlide downloads only the [ONNX Runtime GPU 1.32.0](https://github.com/microsoft/onnxruntime/releases/tag/v1.32.0) build for the selected CUDA version and your OS. It verifies the archive and each extracted file with SHA-256. On Windows, **Install missing components** includes this step. When the package is ready, **Verify and use CUDA** works offline.
+- **ONNX Runtime (Linux)** — If only the Microsoft package is missing, select **Download ONNX Runtime**. ResoGlide downloads only the [ONNX Runtime GPU 1.32.0](https://github.com/microsoft/onnxruntime/releases/tag/v1.32.0) build for the selected CUDA version and your OS. It verifies the archive and each extracted file with SHA-256. When the package is ready, **Verify and use CUDA** works offline.
 - **AMD and Intel (Linux)** — Install the required ROCm/HIP or Intel GPU libraries first. Select **Link AMD MIGraphX** or **Link Intel OpenVINO** to use a system package offline. Choose a compatible `libonnxruntime.so.1.23.x` built with the corresponding provider, or the Intel plugin `libonnxruntime_providers_openvino_plugin.so`. The file must belong to root and reside in a system library directory or under `/opt`. If a system update changes the files, link them again.
 
-Quit and reopen ResoGlide to apply your selection. To switch back, select **Switch to DirectML** on Windows or **Restore default CPU** on Linux. ResoGlide keeps the verified CUDA files for offline use.
+Quit and reopen ResoGlide to apply your selection. To switch back, select **Restore default CPU**. ResoGlide keeps the verified CUDA files for offline use.
 
 ### RealBasicVSR on NVIDIA, AMD and Intel GPUs
 
-For video jobs with at least 24 tiles across frames, **Automatic** and **GPU + CPU** can compare settings on the selected GPU. CUDA tests eligible NVIDIA precision modes. DirectML tests a different graph optimization level, MIGraphX tests additional kernel tuning and OpenVINO tests running without OpenCL throttling. These last three paths keep FP32. Availability depends on the installed runtime and driver.
+For video jobs with at least 24 tiles across frames, **Automatic** and **GPU + CPU** can compare settings on the selected GPU. On Linux, CUDA tests eligible NVIDIA precision modes. DirectML tests a different graph optimization level, MIGraphX tests additional kernel tuning and OpenVINO tests running without OpenCL throttling. These last three paths keep FP32. Availability depends on the installed runtime and driver.
 
 The first job can take longer. ResoGlide tests three local sequences of moving patterns. A setting must reduce median inference time by at least 10% and keep every sample within one 8-bit channel level of the default output, with RMS difference at most 0.25. A new accelerated session must reproduce those samples and the speed gain. Otherwise ResoGlide retries the default settings. These checks cannot guarantee identical pixels or faster exports on every clip.
 
-### Automatic precision on NVIDIA GPUs
+### Automatic precision on NVIDIA GPUs (Linux)
 
 With CUDA active, **Automatic** and **GPU + CPU** can test TF32 on compatible GPUs. If a compatible TensorRT 10 installation is already available, ResoGlide also tests TensorRT with FP16 off and, where supported, on. It uses the same verified FP32 models and local test patterns. No extra downloads are required.
 

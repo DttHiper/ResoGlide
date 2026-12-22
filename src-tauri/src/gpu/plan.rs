@@ -15,20 +15,15 @@ impl Variant {
 
 impl Downloads {
     pub(super) fn allows(&self, current: &Self) -> bool {
-        let allowed = |new, approved| new == 0 || new == approved;
         self.variant == current.variant
-            && (self.cuda_version == current.cuda_version || self.toolkit > 0)
-            && (current.toolkit == 0 || self.toolkit_release == current.toolkit_release)
-            && (current.cudnn == 0 || self.cudnn_release == current.cudnn_release)
-            && allowed(current.toolkit, self.toolkit)
-            && allowed(current.cudnn, self.cudnn)
-            && allowed(current.runtime, self.runtime)
+            && self.cuda_version == current.cuda_version
+            && (current.runtime == 0 || current.runtime == self.runtime)
     }
 }
 
 pub(super) fn requirements(dir: &Path) -> Reply<Downloads> {
     let saved = Selection::read(dir).ok().and_then(|s| s.variant());
-    resolve(OS, still::inspect_cuda_dependencies()?, saved, |variant| {
+    resolve(still::inspect_cuda_dependencies()?, saved, |variant| {
         Package::get(OS, variant).is_some_and(|pkg| pkg.verify(dir).is_ok())
     })
 }
@@ -47,18 +42,12 @@ fn readiness(check: &CudaCheck) -> Readiness {
         (None, Some(s)) if s.starts_with("cuda:missing:") || s.starts_with("cuda:cudnn") => {
             Readiness::NeedsCudnn
         }
-        (Some(s), _)
-            if s.starts_with("cuda:missing:cudart64_")
-                || s.starts_with("cuda:missing:libcudart.so.") =>
-        {
-            Readiness::Absent
-        }
+        (Some(s), _) if s.starts_with("cuda:missing:libcudart.so.") => Readiness::Absent,
         _ => Readiness::Repair,
     }
 }
 
 fn resolve(
-    os: &str,
     [mut twelve, thirteen]: [CudaCheck; 2],
     saved: Option<Variant>,
     mut verified: impl FnMut(Variant) -> bool,
@@ -73,13 +62,10 @@ fn resolve(
     }
     let a = readiness(&twelve);
     let b = readiness(&thirteen);
-    let fresh = os == "windows" && a == Readiness::Absent && b == Readiness::Absent;
-    let prefer13 =
-        b < a || (a == b && (a != Readiness::Absent || (fresh && !thirteen.driver_incompatible)));
-    // A broken or partial CUDA 13 installation must not cause an unrelated 12.9 install.
+    let prefer13 = b < a || (a == b && a != Readiness::Absent);
     let eligible = |v: Variant| match v {
-        Legacy => !fresh && a <= b,
-        Cuda12 => !older && a <= b && !(fresh && prefer13),
+        Legacy => a <= b,
+        Cuda12 => !older && a <= b,
         Cuda13 => prefer13,
     };
     let cached = saved
@@ -99,35 +85,16 @@ fn resolve(
         });
     let variant = cached.unwrap_or(if prefer13 { Cuda13 } else { Cuda12 });
     let host = if variant == Cuda13 { thirteen } else { twelve };
-    let cuda_version = host.version;
-    #[cfg(any(windows, test))]
-    let legacy_cudnn = host.legacy_cudnn;
-    let (toolkit, cudnn) = match os {
-        #[cfg(any(windows, test))]
-        "windows" => super::installer::sizes(variant, host)?,
-        "linux" => {
-            if let Some(issue) = host.toolkit.or(host.cudnn) {
-                return Err(issue);
-            }
-            (0, 0)
-        }
-        _ => return Err("unsupported".into()),
-    };
+    if let Some(issue) = host.toolkit.or(host.cudnn) {
+        return Err(issue);
+    }
     Ok(Downloads {
-        toolkit_release: None,
-        #[cfg(any(windows, test))]
-        cudnn_release: (legacy_cudnn && cudnn > 0)
-            .then_some(super::installer::LEGACY_CUDNN.release),
-        #[cfg(not(any(windows, test)))]
-        cudnn_release: None,
-        cuda_version,
+        cuda_version: host.version,
         variant,
-        toolkit,
-        cudnn,
         runtime: if cached.is_some() {
             0
         } else {
-            Package::get(os, variant).ok_or(INVALID)?.bytes()
+            Package::get(OS, variant).ok_or(INVALID)?.bytes()
         },
     })
 }
@@ -139,50 +106,35 @@ mod tests {
 
     fn missing(name: &str) -> CudaCheck {
         CudaCheck {
-            version: None,
             toolkit: Some(format!("cuda:missing:{name}")),
-            cudnn: Some("cuda:missing:cudnn64_9.dll".into()),
             ..Default::default()
         }
     }
 
     #[test]
     fn saved_verified_stack_then_cache_then_cuda13() {
-        for os in ["windows", "linux"] {
-            let choose = |saved, cache: &[Variant]| {
-                resolve(
-                    os,
-                    [CudaCheck::default(), CudaCheck::default()],
-                    saved,
-                    |v| cache.contains(&v),
-                )
-                .unwrap()
-            };
-            for v in [Legacy, Cuda12, Cuda13] {
-                let plan = choose(Some(v), &[Cuda13, Legacy, Cuda12]);
-                assert_eq!(plan.variant, v);
-                assert_eq!(plan.runtime + plan.cudnn + plan.toolkit, 0);
-                assert_eq!(choose(None, &[v]).variant, v);
-            }
-            assert_eq!(choose(None, &[Cuda12, Cuda13]).variant, Cuda13);
-            let repair = choose(Some(Legacy), &[]);
-            assert_eq!(repair.variant, Cuda13);
-            assert_eq!(
-                repair.runtime,
-                if os == "windows" {
-                    321768973
-                } else {
-                    245630872
-                }
-            );
+        let choose = |saved, cache: &[Variant]| {
+            resolve([CudaCheck::default(), CudaCheck::default()], saved, |v| {
+                cache.contains(&v)
+            })
+            .unwrap()
+        };
+        for v in [Legacy, Cuda12, Cuda13] {
+            let plan = choose(Some(v), &[Cuda13, Legacy, Cuda12]);
+            assert_eq!(plan.variant, v);
+            assert_eq!(plan.runtime, 0);
+            assert_eq!(choose(None, &[v]).variant, v);
         }
+        assert_eq!(choose(None, &[Cuda12, Cuda13]).variant, Cuda13);
+        let repair = choose(Some(Legacy), &[]);
+        assert_eq!(repair.variant, Cuda13);
+        assert_eq!(repair.runtime, 245630872);
     }
 
     #[test]
     fn only_complete_host_wins_over_wrong_cache_or_driver_capability() {
         let plan = resolve(
-            "windows",
-            [CudaCheck::default(), missing("cudart64_13.dll")],
+            [CudaCheck::default(), missing("libcudart.so.13")],
             Some(Cuda13),
             |_| true,
         )
@@ -190,7 +142,6 @@ mod tests {
         assert_eq!(plan.variant, Cuda12);
         assert_eq!(plan.runtime, 0);
         let plan = resolve(
-            "linux",
             [missing("libcudart.so.12"), CudaCheck::default()],
             Some(Legacy),
             |v| v == Legacy,
@@ -199,13 +150,10 @@ mod tests {
         assert_eq!(plan.variant, Cuda13);
         assert_eq!(plan.runtime, 245630872);
         let plan = resolve(
-            "windows",
             [
                 CudaCheck::default(),
                 CudaCheck {
-                    version: None,
                     toolkit: Some("cuda:driver13".into()),
-                    cudnn: None,
                     ..Default::default()
                 },
             ],
@@ -214,91 +162,25 @@ mod tests {
         )
         .unwrap();
         assert_eq!(plan.variant, Cuda12);
-        assert_eq!(plan.runtime, 463230136);
+        assert_eq!(plan.runtime, 464621578);
     }
 
     #[test]
-    fn no_toolkit_prefers_supported_windows_13_and_blocks_linux_downloads() {
-        let plan = resolve(
-            "windows",
-            [missing("cudart64_12.dll"), missing("cudart64_13.dll")],
-            None,
-            |v| v == Legacy,
-        )
-        .unwrap();
-        assert_eq!(plan.variant, Cuda13);
-        assert_eq!(
-            (plan.toolkit, plan.cudnn, plan.runtime),
-            (9292688, 1895512288, 321768973)
-        );
-        let mut unsupported = missing("cudart64_13.dll");
-        unsupported.driver_incompatible = true;
-        let fallback = resolve(
-            "windows",
-            [missing("cudart64_12.dll"), unsupported],
-            None,
-            |_| false,
-        )
-        .unwrap();
-        assert_eq!(fallback.variant, Cuda12);
-        assert_eq!((fallback.toolkit, fallback.cudnn), (16498848, 1895512288));
-        assert!(
-            resolve(
-                "linux",
-                [missing("libcudart.so.12"), missing("libcudart.so.13")],
-                None,
-                |_| false
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn cu13_missing_cudnn_never_offers_cu12_setup() {
-        let incomplete = || CudaCheck {
-            version: None,
-            toolkit: None,
-            cudnn: Some("cuda:missing:cudnn64_9.dll".into()),
-            ..Default::default()
-        };
-        let plan = resolve(
-            "windows",
-            [missing("cudart64_12.dll"), incomplete()],
-            None,
-            |v| v == Cuda13,
-        )
-        .unwrap();
-        assert_eq!(plan.variant, Cuda13);
-        assert_eq!((plan.toolkit, plan.cudnn, plan.runtime), (0, 1895512288, 0));
-        assert!(
-            resolve(
-                "linux",
-                [missing("libcudart.so.12"), incomplete()],
-                None,
-                |_| false
-            )
-            .is_err()
-        );
-        for problem in [
-            "cuda:driver13",
-            "cuda:load:cudart64_13.dll",
-            "cuda:missing:cublas64_13.dll",
+    fn missing_host_libraries_block_downloads_even_with_a_cache() {
+        for (thirteen, expected) in [
+            (missing("libcudart.so.13"), "cuda:missing:libcudart.so.12"),
+            (missing("libcublas.so.13"), "cuda:missing:libcublas.so.13"),
+            (
+                CudaCheck {
+                    cudnn: Some("cuda:cudnn13".into()),
+                    ..Default::default()
+                },
+                "cuda:cudnn13",
+            ),
         ] {
-            let broken = CudaCheck {
-                version: None,
-                toolkit: Some(problem.into()),
-                cudnn: None,
-                ..Default::default()
-            };
             assert_eq!(
-                resolve(
-                    "windows",
-                    [missing("cudart64_12.dll"), broken],
-                    None,
-                    |_| false
-                )
-                .unwrap_err(),
-                problem
+                resolve([missing("libcudart.so.12"), thirteen], None, |_| true).unwrap_err(),
+                expected
             );
         }
     }
@@ -306,13 +188,9 @@ mod tests {
     #[test]
     fn changed_variant_or_extra_download_requires_confirmation() {
         let preview = Downloads {
-            toolkit_release: None,
-            cudnn_release: None,
             cuda_version: Some(13050),
             variant: Cuda13,
-            toolkit: 0,
-            cudnn: 0,
-            runtime: 321768973,
+            runtime: 245630872,
         };
         assert!(!preview.allows(&Downloads {
             cuda_version: Some(13020),
@@ -320,10 +198,6 @@ mod tests {
         }));
         assert!(!preview.allows(&Downloads {
             variant: Cuda12,
-            ..preview
-        }));
-        assert!(!preview.allows(&Downloads {
-            cudnn: 1895512288,
             ..preview
         }));
         assert!(!preview.allows(&Downloads {
@@ -342,24 +216,21 @@ mod tests {
             version: Some(12060),
             ..CudaCheck::default()
         };
-        for os in ["windows", "linux"] {
-            let no13 = || missing("cudart64_13.dll");
-            let plan = resolve(os, [older(), no13()], Some(Cuda12), |_| true).unwrap();
-            assert_eq!(plan.variant, Legacy);
-            assert_eq!(plan.runtime, 0);
-            let plan =
-                resolve(os, [older(), CudaCheck::default()], Some(Legacy), |_| true).unwrap();
-            assert_eq!(plan.variant, Legacy);
-            assert_eq!(
-                resolve(os, [older(), no13()], None, |v| v != Legacy).unwrap_err(),
-                "cuda:version12"
-            );
-            assert_eq!(
-                resolve(os, [older(), CudaCheck::default()], None, |v| v != Legacy)
-                    .unwrap()
-                    .variant,
-                Cuda13
-            );
-        }
+        let no13 = || missing("libcudart.so.13");
+        let plan = resolve([older(), no13()], Some(Cuda12), |_| true).unwrap();
+        assert_eq!(plan.variant, Legacy);
+        assert_eq!(plan.runtime, 0);
+        let plan = resolve([older(), CudaCheck::default()], Some(Legacy), |_| true).unwrap();
+        assert_eq!(plan.variant, Legacy);
+        assert_eq!(
+            resolve([older(), no13()], None, |v| v != Legacy).unwrap_err(),
+            "cuda:version12"
+        );
+        assert_eq!(
+            resolve([older(), CudaCheck::default()], None, |v| v != Legacy)
+                .unwrap()
+                .variant,
+            Cuda13
+        );
     }
 }

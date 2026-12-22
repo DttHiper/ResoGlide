@@ -174,7 +174,7 @@ export function Updates({
 	busy: boolean;
 	queued: boolean;
 	setup: (section: "general" | "gpu") => void;
-	gpu?: GpuStatus | null;
+	gpu?: GpuStatus | "DirectML" | null;
 	theme: number;
 	setTheme: (value: number) => void;
 }) {

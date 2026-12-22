@@ -179,7 +179,7 @@ impl Probe {
     }
 
     pub fn runtime_profile(&self, windows_x64: bool, linux_x64: bool) -> RuntimeProfile {
-        if self.has_eligible_nvidia() {
+        if linux_x64 && self.has_eligible_nvidia() {
             return RuntimeProfile::NvidiaCuda;
         }
         if windows_x64 && self.dxgi_adapters.iter().any(|a| a.supports_directml()) {
@@ -413,13 +413,7 @@ fn format_intel_gpus(gpus: &[IntelGpu]) -> Option<String> {
     Some(gpus.iter().map(describe).collect::<Vec<_>>().join("; "))
 }
 
-#[cfg(any(
-    test,
-    all(
-        any(target_os = "windows", target_os = "linux"),
-        target_arch = "x86_64"
-    )
-))]
+#[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
 pub(crate) fn find_openvino_plugin(
     override_path: Option<std::ffi::OsString>,
     runtime_dir: Option<&Path>,
@@ -442,30 +436,6 @@ pub(crate) fn find_openvino_plugin(
 }
 
 #[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
-fn extract_intel_gpus_from_dxgi(adapters: &[DxgiAdapter]) -> Vec<IntelGpu> {
-    let mut index = 0u32;
-    let mut out = Vec::new();
-    for a in adapters {
-        if !a.is_hardware() || a.vendor_id != VENDOR_INTEL {
-            continue;
-        }
-        out.push(IntelGpu {
-            index,
-            name: a.name.clone(),
-            device_id: a.device_id,
-            discrete: a.is_discrete(),
-            vram_bytes: if a.is_discrete() {
-                a.dedicated_vram_bytes
-            } else {
-                a.dedicated_vram_bytes.max(a.shared_mem_bytes / 2)
-            },
-        });
-        index += 1;
-    }
-    out
-}
-
-#[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
 fn format_dxgi_adapters(adapters: &[DxgiAdapter]) -> Option<String> {
     let hw: Vec<_> = adapters.iter().filter(|a| a.is_hardware()).collect();
     if hw.is_empty() {
@@ -484,13 +454,7 @@ fn format_dxgi_adapters(adapters: &[DxgiAdapter]) -> Option<String> {
     Some(hw.into_iter().map(describe).collect::<Vec<_>>().join("; "))
 }
 
-#[cfg(any(
-    test,
-    all(
-        any(target_os = "windows", target_os = "linux"),
-        target_arch = "x86_64"
-    )
-))]
+#[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
 fn format_gpus(gpus: &[NvidiaGpu]) -> Option<String> {
     if gpus.is_empty() {
         return None;
@@ -516,35 +480,7 @@ fn format_gpus(gpus: &[NvidiaGpu]) -> Option<String> {
     )
 }
 
-#[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
-fn has_trt_files_in_dirs(
-    runtime_dir: Option<&Path>,
-    dirs: impl IntoIterator<Item = std::path::PathBuf>,
-    names: &[&str],
-) -> bool {
-    let mut search = Vec::new();
-    if let Some(dir) = runtime_dir
-        && dir.is_absolute()
-    {
-        search.push(dir.to_path_buf());
-    }
-    for dir in dirs {
-        if dir.is_absolute() {
-            search.push(dir);
-        }
-    }
-    names
-        .iter()
-        .all(|name| search.iter().any(|dir| dir.join(name).is_file()))
-}
-
-#[cfg(any(
-    test,
-    all(
-        any(target_os = "windows", target_os = "linux"),
-        target_arch = "x86_64"
-    )
-))]
+#[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
 fn query_cuda_driver(
     load: impl Fn(&std::ffi::CStr) -> *const std::ffi::c_void,
 ) -> (Option<u32>, Vec<NvidiaGpu>, Option<String>) {
@@ -924,7 +860,7 @@ pub(crate) fn probe(runtime_dir: Option<&Path>) -> Probe {
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-pub(crate) fn probe(runtime_dir: Option<&Path>) -> Probe {
+pub(crate) fn probe(_runtime_dir: Option<&Path>) -> Probe {
     use std::ffi::c_void;
 
     // Win32 DISPLAY_DEVICEW (wingdi.h). Fallback when DXGI enumeration is unavailable.
@@ -1128,76 +1064,8 @@ pub(crate) fn probe(runtime_dir: Option<&Path>) -> Probe {
         }
     }
 
-    probe.intel_gpus = extract_intel_gpus_from_dxgi(&probe.dxgi_adapters);
-    probe.openvino_gpu_runtime = !probe.intel_gpus.is_empty();
-    probe.openvino_plugin = find_openvino_plugin(
-        std::env::var_os("RESOGLIDE_OPENVINO_EP"),
-        runtime_dir,
-        &[
-            "onnxruntime_providers_openvino_plugin.dll",
-            "onnxruntime_providers_openvino.dll",
-        ],
-    );
-
-    // 3. Query NVIDIA CUDA Driver API (System32 only).
-    let nvcuda: Vec<u16> = "nvcuda.dll\0".encode_utf16().collect();
-    // SAFETY: LOAD_LIBRARY_SEARCH_SYSTEM32 restricts lookup to System32 only.
-    let cuda_lib = unsafe {
-        LoadLibraryExW(
-            nvcuda.as_ptr(),
-            std::ptr::null_mut(),
-            LOAD_LIBRARY_SEARCH_SYSTEM32,
-        )
-    };
-    if !cuda_lib.is_null() {
-        let _guard = LibGuard(cuda_lib);
-        let (driver, gpus, note) = query_cuda_driver(|name| {
-            // SAFETY: Valid handle from LoadLibraryExW and NUL-terminated ASCII symbol name.
-            unsafe { GetProcAddress(cuda_lib, name.as_ptr()) }
-        });
-        probe.cuda_driver = driver;
-        probe.driver_note = note;
-        if driver.is_some() || !gpus.is_empty() {
-            probe.nvidia_present = true;
-        }
-        probe.gpus = gpus;
-    }
-
-    // Build concise adapter summary combining CUDA details and non-NVIDIA DXGI hardware adapters.
-    let mut parts = Vec::new();
-    if let Some(summary) = format_gpus(&probe.gpus) {
-        parts.push(summary);
-    }
-    let non_nv: Vec<_> = if probe.gpus.is_empty() {
-        probe.dxgi_adapters.clone()
-    } else {
-        probe
-            .dxgi_adapters
-            .iter()
-            .filter(|a| a.vendor_id != VENDOR_NVIDIA)
-            .cloned()
-            .collect()
-    };
-    if let Some(dxgi_summary) = format_dxgi_adapters(&non_nv) {
-        parts.push(dxgi_summary);
-    }
-    if parts.is_empty() && !descriptions.is_empty() {
-        descriptions.sort_by_key(|d| !d.to_ascii_uppercase().contains("NVIDIA"));
-        parts.push(descriptions.join("; "));
-    }
-    if !parts.is_empty() {
-        probe.adapter = Some(parts.join("; "));
-    }
-
-    let path_dirs = std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
-        .unwrap_or_default();
-    probe.tensorrt_libs = has_trt_files_in_dirs(
-        runtime_dir,
-        path_dirs,
-        &["nvinfer_10.dll", "nvonnxparser_10.dll"],
-    );
-
+    probe.adapter = format_dxgi_adapters(&probe.dxgi_adapters)
+        .or_else(|| (!descriptions.is_empty()).then(|| descriptions.join("; ")));
     probe
 }
 
@@ -1347,22 +1215,6 @@ mod tests {
     }
 
     #[test]
-    fn trt_file_lookup_requires_absolute_directories() {
-        let dir = tempfile::tempdir().unwrap();
-        let names = ["nvinfer_10.dll", "nvonnxparser_10.dll"];
-        assert!(!has_trt_files_in_dirs(Some(dir.path()), [], &names));
-        std::fs::write(dir.path().join(names[0]), []).unwrap();
-        assert!(!has_trt_files_in_dirs(Some(dir.path()), [], &names));
-        std::fs::write(dir.path().join(names[1]), []).unwrap();
-        assert!(has_trt_files_in_dirs(Some(dir.path()), [], &names));
-        assert!(!has_trt_files_in_dirs(
-            None,
-            [std::path::PathBuf::from(".")],
-            &names
-        ));
-    }
-
-    #[test]
     fn dxgi_adapter_filters_software_and_ranks_discrete_vs_integrated() {
         let software = DxgiAdapter {
             id: 2,
@@ -1427,10 +1279,6 @@ mod tests {
         assert!(!tiny.supports_directml());
 
         let list = [amd_dgpu, intel_igpu, software];
-        let intel = extract_intel_gpus_from_dxgi(&list);
-        assert_eq!(intel.len(), 1);
-        assert_eq!(intel[0].index, 0);
-        assert!(!intel[0].discrete);
         let summary = format_dxgi_adapters(&list).unwrap();
         assert!(summary.contains("dml0: AMD Radeon RX 7800 XT (dGPU"));
         assert!(summary.contains("dml1: Intel(R) Iris(R) Xe Graphics (iGPU"));
@@ -1577,7 +1425,7 @@ mod tests {
     #[test]
     fn openvino_plugin_lookup_and_runtime_profiles() {
         let dir = tempfile::tempdir().unwrap();
-        let names = ["onnxruntime_providers_openvino_plugin.dll"];
+        let names = ["libonnxruntime_providers_openvino_plugin.so"];
         assert_eq!(find_openvino_plugin(None, Some(dir.path()), &names), None);
         let sub = dir.path().join("openvino");
         std::fs::create_dir(&sub).unwrap();
@@ -1589,7 +1437,7 @@ mod tests {
         );
         // Relative override is rejected.
         assert_eq!(
-            find_openvino_plugin(Some("relative.dll".into()), Some(dir.path()), &names),
+            find_openvino_plugin(Some("relative.so".into()), Some(dir.path()), &names),
             None
         );
         // Absolute override wins.

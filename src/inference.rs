@@ -4,11 +4,12 @@ use crate::{
     media::{Image, bounded},
     provider::Config,
 };
+#[cfg(target_os = "linux")]
+use ort::ep::{
+    ArenaExtendStrategy, CUDA, ExecutionProviderDispatch, TensorRT, cuda::ConvAlgorithmSearch,
+};
 use ort::{
-    ep::{
-        ArenaExtendStrategy, CUDA, CoreML, DirectML, ExecutionProviderDispatch, OpenVINO, TensorRT,
-        cuda::ConvAlgorithmSearch,
-    },
+    ep::{CoreML, DirectML, OpenVINO},
     session::Session,
     value::TensorRef,
 };
@@ -51,6 +52,7 @@ pub fn session(bytes: &[u8], coreml: bool, dir: &Path) -> Result<Session> {
     )
 }
 
+#[cfg(target_os = "linux")]
 fn trt_workspace_mib(vram_mib: u32) -> usize {
     if vram_mib > 0 && vram_mib < 4096 {
         256
@@ -59,6 +61,7 @@ fn trt_workspace_mib(vram_mib: u32) -> usize {
     }
 }
 
+#[cfg(any(test, target_os = "linux"))]
 #[allow(clippy::too_many_arguments)]
 fn trt_cache_prefix(
     bytes: &[u8],
@@ -82,34 +85,10 @@ fn trt_cache_prefix(
     )
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(target_os = "linux")]
 fn tensorrt_version() -> Option<i32> {
-    #[cfg(target_os = "linux")]
     // SAFETY: Same fixed system SONAME as the hardware probe.
     let lib = unsafe { libloading::Library::new("libnvinfer.so.10").ok()? };
-    #[cfg(windows)]
-    let lib: libloading::Library = {
-        use libloading::os::windows::{
-            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, Library,
-        };
-        let paths = std::env::var_os("PATH").unwrap_or_default();
-        let path = crate::still::runtime_dir()
-            .map(Path::to_owned)
-            .into_iter()
-            .chain(std::env::split_paths(&paths))
-            .filter(|path| path.is_absolute())
-            .map(|dir| dir.join("nvinfer_10.dll"))
-            .find(|p| p.is_file())?;
-        // SAFETY: Only the selected absolute path, its directory and Windows system DLLs.
-        unsafe {
-            Library::load_with_flags(
-                path,
-                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
-            )
-            .ok()?
-            .into()
-        }
-    };
     // SAFETY: TensorRT 10 exports this zero-argument C function returning int32_t.
     let version = unsafe {
         lib.get::<unsafe extern "C" fn() -> i32>(c"getInferLibVersion")
@@ -118,11 +97,7 @@ fn tensorrt_version() -> Option<i32> {
     (version > 0).then_some(version)
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
-fn tensorrt_version() -> Option<i32> {
-    None
-}
-
+#[cfg(target_os = "linux")]
 fn engine_prefix(
     bytes: &[u8],
     device: i32,
@@ -138,15 +113,12 @@ fn engine_prefix(
         Some(crate::still::PackagedProvider::Cuda(target)) => Some(target),
         _ => None,
     };
-    let mut environment = format!(
+    let environment = format!(
         "{}|{cuda:?}|trt{version}|{}|{:?}",
         ort::info(),
         gpu.name,
         gpu.cc
     );
-    if let Some(build) = crate::still::TRT_VERSION.get() {
-        environment.push_str(&format!("|{build}"));
-    }
     Some(trt_cache_prefix(
         bytes,
         caps.cuda_driver(),
@@ -228,7 +200,8 @@ fn prune_trt_cache(dir: &Path, max_bytes: u64, max_files: usize) {
     }
 }
 
-pub(crate) fn purge_trt_cache_prefix(dir: &Path, prefix: &str) {
+#[cfg(any(test, target_os = "linux"))]
+fn purge_trt_cache_prefix(dir: &Path, prefix: &str) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -294,6 +267,7 @@ pub(crate) fn invalidate_migraphx_cache(
     }
 }
 
+#[cfg(target_os = "linux")]
 pub(crate) fn invalidate_trt_cache(
     bytes: &[u8],
     device: i32,
@@ -309,6 +283,7 @@ pub(crate) fn invalidate_trt_cache(
     }
 }
 
+#[cfg(target_os = "linux")]
 fn build_cuda_ep(device: i32, mem_limit_mib: u32, tf32: bool) -> ExecutionProviderDispatch {
     CUDA::default()
         .with_device_id(device)
@@ -321,10 +296,7 @@ fn build_cuda_ep(device: i32, mem_limit_mib: u32, tf32: bool) -> ExecutionProvid
         .error_on_failure()
 }
 
-#[cfg(all(
-    any(target_os = "windows", target_os = "linux"),
-    target_arch = "x86_64"
-))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn ort_status_to_result(status: ort::sys::OrtStatusPtr) -> Result<()> {
     if status.0.is_null() {
         return Ok(());
@@ -344,10 +316,7 @@ fn ort_status_to_result(status: ort::sys::OrtStatusPtr) -> Result<()> {
     Err(msg.into())
 }
 
-#[cfg(all(
-    any(target_os = "windows", target_os = "linux"),
-    target_arch = "x86_64"
-))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn append_openvino_plugin_ep(
     builder: &mut ort::session::builder::SessionBuilder,
     plugin_path: &Path,
@@ -406,16 +375,6 @@ fn append_openvino_plugin_ep(
 
     let mut gpu_devices = query_ov_gpu_devices(env_ptr)?;
     if gpu_devices.is_empty() {
-        #[cfg(target_os = "windows")]
-        let os_path: Vec<u16> = {
-            use std::os::windows::ffi::OsStrExt;
-            plugin_path
-                .as_os_str()
-                .encode_wide()
-                .chain(std::iter::once(0))
-                .collect()
-        };
-        #[cfg(not(target_os = "windows"))]
         let os_path: CString = {
             use std::os::unix::ffi::OsStrExt;
             CString::new(plugin_path.as_os_str().as_bytes())
@@ -471,10 +430,7 @@ fn append_openvino_plugin_ep(
     })
 }
 
-#[cfg(not(all(
-    any(target_os = "windows", target_os = "linux"),
-    target_arch = "x86_64"
-)))]
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 fn append_openvino_plugin_ep(
     _builder: &mut ort::session::builder::SessionBuilder,
     _plugin_path: &Path,
@@ -592,6 +548,7 @@ pub(crate) fn build_profile(
             .with_dimension_override("width", width as i64)?
             .with_dimension_override("height", height as i64)?;
     }
+    #[cfg(target_os = "linux")]
     let mut active_trt_cache: Option<(PathBuf, String)> = None;
     let mut active_bounded_cache: Option<PathBuf> = None;
     let mut active_migraphx_file: Option<PathBuf> = None;
@@ -611,6 +568,11 @@ pub(crate) fn build_profile(
             }
             builder = builder.with_execution_providers([ep.build().error_on_failure()])?;
         }
+        #[cfg(not(target_os = "linux"))]
+        Config::Cuda { .. } | Config::TensorRt { .. } => {
+            return Err("Unsupported inference provider on this platform".into());
+        }
+        #[cfg(target_os = "linux")]
         Config::Cuda {
             device,
             mem_limit_mib,
@@ -713,6 +675,7 @@ pub(crate) fn build_profile(
                 builder = builder.with_execution_providers([ov.build().error_on_failure()])?;
             }
         }
+        #[cfg(target_os = "linux")]
         Config::TensorRt {
             device,
             vram_mib,
@@ -747,6 +710,7 @@ pub(crate) fn build_profile(
     }
     match builder.commit_from_memory(bytes) {
         Ok(session) => {
+            #[cfg(target_os = "linux")]
             if let Some((cache_dir, _)) = active_trt_cache {
                 prune_trt_cache(&cache_dir, MAX_TRT_CACHE_BYTES, MAX_TRT_CACHE_FILES);
             }
@@ -756,6 +720,7 @@ pub(crate) fn build_profile(
             Ok(session)
         }
         Err(e) => {
+            #[cfg(target_os = "linux")]
             if let Some((cache_dir, prefix)) = active_trt_cache {
                 purge_trt_cache_prefix(&cache_dir, &prefix);
             }

@@ -2,7 +2,7 @@ import { output, type Axes } from "./math.ts";
 import type { GpuStatus } from "./setupState.ts";
 export type Processor = "auto" | "gpu" | "cpu";
 export type HardwareStatus = {
-	gpu: GpuStatus | null;
+	gpu?: GpuStatus | null;
 	detected_devices: string[];
 	available_providers: string[];
 	accelerator_ready: boolean;

@@ -42,11 +42,7 @@ fn libraries(os: &str, arch: &str, profile: RuntimeProfile) -> Vec<PathBuf> {
         "windows" => {
             let dml = PathBuf::from("onnxruntime-win-x64-directml-1.23.2").join("lib");
             let nuget_dml = PathBuf::from("runtimes").join("win-x64").join("native");
-            match profile {
-                RuntimeProfile::NvidiaCuda => dirs.extend([gpu, dml, nuget_dml, cpu]),
-                RuntimeProfile::WindowsDirectMl => dirs.extend([dml, nuget_dml, cpu, gpu]),
-                _ => dirs.extend([cpu, dml, nuget_dml, gpu]),
-            }
+            dirs.extend([dml, nuget_dml, cpu]);
         }
         "linux" => {
             let mgx = PathBuf::from("onnxruntime-linux-x64-migraphx-1.23.2").join("lib");
@@ -119,9 +115,13 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
         .path()
         .app_local_data_dir()
         .ok()
-        .map(|p| p.join("inference/trt-cache"));
+        .map(|p| p.join("inference/trt-cache"))
+        .filter(|_| !cfg!(windows));
     if cfg!(feature = "packaged") {
+        #[cfg(target_os = "linux")]
         return crate::gpu::init(app, &path, cache.as_deref());
+        #[cfg(not(target_os = "linux"))]
+        return load_default(&path, cache.as_deref());
     }
     still::init_runtime_with_cache(&path, cache.as_deref())
         .map_err(|e| format!("runtime_load:{} ({e})", path.display()))
@@ -206,7 +206,7 @@ mod tests {
                 "onnxruntime-{folder}-1.23.2/lib/{name}"
             ))));
             let gpu_path = PathBuf::from(format!("onnxruntime-{folder}-gpu-1.23.2/lib/{name}"));
-            if matches!(os, "linux" | "windows") {
+            if os == "linux" {
                 let gpu_pos = options.iter().position(|p| p == &gpu_path).unwrap();
                 let cpu_pos = options
                     .iter()
@@ -217,10 +217,11 @@ mod tests {
                 assert!(gpu_pos < cpu_pos);
             } else {
                 assert!(!options.contains(&gpu_path));
-                assert!(
-                    !options
+                assert_eq!(
+                    options
                         .iter()
-                        .any(|p| p.to_string_lossy().contains("directml"))
+                        .any(|p| p.to_string_lossy().contains("directml")),
+                    os == "windows"
                 );
                 assert!(
                     !options
@@ -235,7 +236,7 @@ mod tests {
             );
         }
 
-        // Windows DirectML profile prioritizes DirectML ahead of CPU and CUDA GPU archives.
+        // Windows DirectML profile prioritizes DirectML ahead of CPU.
         let win_dml = libraries("windows", "x86_64", RuntimeProfile::WindowsDirectMl);
         let dml_pos = win_dml
             .iter()
@@ -251,11 +252,12 @@ mod tests {
             .iter()
             .position(|p| p == &PathBuf::from("onnxruntime-win-x64-1.23.2/lib/onnxruntime.dll"))
             .unwrap();
-        let gpu_pos = win_dml
-            .iter()
-            .position(|p| p == &PathBuf::from("onnxruntime-win-x64-gpu-1.23.2/lib/onnxruntime.dll"))
-            .unwrap();
-        assert!(dml_pos < nuget_pos && nuget_pos < cpu_pos && cpu_pos < gpu_pos);
+        assert!(dml_pos < nuget_pos && nuget_pos < cpu_pos);
+        assert!(
+            !win_dml
+                .iter()
+                .any(|p| p.to_string_lossy().contains("-gpu-"))
+        );
 
         // Linux MIGraphX profile prioritizes MIGraphX ahead of CPU and CUDA GPU archives.
         let lin_mgx = libraries("linux", "x86_64", RuntimeProfile::LinuxMiGraphX);

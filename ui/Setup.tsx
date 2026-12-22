@@ -8,7 +8,7 @@ import { availability, toolError, type GpuStatus } from "./setupState";
 import "./setup.css";
 
 type Report = {
-	gpu: GpuStatus | null;
+	gpu?: GpuStatus | null;
 	host_runtime: boolean;
 	platform: string;
 	manual: boolean;

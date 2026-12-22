@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod assets;
+#[cfg(target_os = "linux")]
 mod gpu;
 mod history;
 mod library;
@@ -204,6 +205,7 @@ async fn frame_pair(app: AppHandle, index: usize, compare: bool) -> Reply<Respon
 
 #[derive(Serialize)]
 struct HardwareStatus {
+    #[cfg(target_os = "linux")]
     gpu: Option<gpu::Status>,
     detected_devices: Vec<String>,
     available_providers: Vec<String>,
@@ -219,6 +221,7 @@ async fn hardware_status(app: AppHandle) -> HardwareStatus {
         let runtime_error = assets::init(&app).err();
         let s = resoglide_core::provider::hardware_summary(runtime_error.as_deref());
         HardwareStatus {
+            #[cfg(target_os = "linux")]
             gpu: gpu::status(&app),
             detected_devices: s.detected_devices,
             available_providers: s.available_providers,
@@ -230,6 +233,7 @@ async fn hardware_status(app: AppHandle) -> HardwareStatus {
     })
     .await
     .unwrap_or_else(|_| HardwareStatus {
+        #[cfg(target_os = "linux")]
         gpu: None,
         detected_devices: vec![],
         available_providers: vec![],
@@ -257,7 +261,6 @@ async fn enhance(app: AppHandle, mut settings: queue::Settings) -> Reply<String>
             Input::Animation(c) => (c.w, c.h, c.delays.len() as u32, c.gif),
         };
         let scale = settings.scale;
-        let trt_runs = resoglide_core::still::tensorrt_runs();
         let result = (|| -> Reply<_> {
             let preference = settings.normalize()?;
             settings.spec()?;
@@ -303,7 +306,6 @@ async fn enhance(app: AppHandle, mut settings: queue::Settings) -> Reply<String>
         let (image, provider, suffix) = result?;
         ws.output = Some(image);
         ws.suffix = suffix;
-        crate::gpu::completed(trt_runs, &provider);
         Ok(provider)
     })
     .await
@@ -485,9 +487,11 @@ fn main() {
             frame_pair,
             hardware_status,
             setup::dependencies,
+            #[cfg(target_os = "linux")]
             gpu::gpu_requirements,
-            gpu::tensorrt_requirements,
+            #[cfg(target_os = "linux")]
             gpu::gpu_runtime,
+            #[cfg(target_os = "linux")]
             gpu::cancel_gpu_install,
             setup::installation_guide,
             native_theme,

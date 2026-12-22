@@ -1,15 +1,14 @@
-//! The immutable Microsoft archives have a compiled extraction index. ZIP
-//! offsets point to raw DEFLATE streams, tar offsets to uncompressed file data.
+//! Pinned tar offsets point to the uncompressed Microsoft archive data.
 //! No archive-provided path, link, length or permission is used for extraction.
 use super::{INVALID, Reply, STORAGE};
 use crate::payload::{self, FilePin};
-use flate2::read::{DeflateDecoder, GzDecoder};
+use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs::{self, File},
-    io::{Read, Seek, SeekFrom, Write},
+    io::{Read, Seek, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
@@ -44,14 +43,14 @@ pub(super) struct Package {
     files: Vec<Member>,
 }
 
-pub(super) fn checkpoint(cancel: &AtomicBool) -> Reply<()> {
+fn checkpoint(cancel: &AtomicBool) -> Reply<()> {
     if cancel.load(Ordering::Relaxed) {
         return Err("cancelled".into());
     }
     Ok(())
 }
 
-pub(super) fn copy_verified(
+fn copy_verified(
     mut input: impl Read,
     mut output: impl Write,
     pin: &FilePin,
@@ -59,28 +58,7 @@ pub(super) fn copy_verified(
     mut progress: impl FnMut(u64),
     read_error: &str,
 ) -> Reply<()> {
-    let digest = copy_hashed(
-        &mut input,
-        &mut output,
-        pin.bytes,
-        cancel,
-        &mut progress,
-        read_error,
-    )?;
-    if digest != pin.sha256 {
-        return Err(INVALID.into());
-    }
-    Ok(())
-}
-
-pub(super) fn copy_hashed(
-    mut input: impl Read,
-    mut output: impl Write,
-    bytes: u64,
-    cancel: &AtomicBool,
-    mut progress: impl FnMut(u64),
-    read_error: &str,
-) -> Reply<String> {
+    let bytes = pin.bytes;
     let mut hash = Sha256::new();
     let mut total = 0;
     let mut buffer = [0; 65536];
@@ -101,7 +79,10 @@ pub(super) fn copy_hashed(
     if total != bytes {
         return Err(INVALID.into());
     }
-    Ok(format!("{:x}", hash.finalize()))
+    if format!("{:x}", hash.finalize()) != pin.sha256 {
+        return Err(INVALID.into());
+    }
+    Ok(())
 }
 
 impl Package {
@@ -116,11 +97,7 @@ impl Package {
     }
 
     pub fn directory(&self, root: &Path) -> PathBuf {
-        root.join(
-            self.archive
-                .trim_end_matches(".zip")
-                .trim_end_matches(".tgz"),
-        )
+        root.join(self.archive.trim_end_matches(".tgz"))
     }
 
     pub fn verify(&self, root: &Path) -> Reply<PathBuf> {
@@ -142,7 +119,7 @@ impl Package {
         let entry = self
             .files
             .iter()
-            .find(|m| m.name == "onnxruntime.dll" || m.name.starts_with("libonnxruntime.so."))
+            .find(|m| m.name.starts_with("libonnxruntime.so."))
             .ok_or(INVALID)?;
         Ok(dir.join(&entry.name))
     }
@@ -208,39 +185,23 @@ impl Package {
         copy_verified(source, &mut archive, &self.pin, cancel, progress, "network")?;
         archive.rewind().map_err(|_| STORAGE)?;
         let stage = tempdir_in(root).map_err(|_| STORAGE)?;
-        let mut gzip = self
-            .archive
-            .ends_with(".tgz")
-            .then(|| GzDecoder::new(&archive));
+        let mut reader = GzDecoder::new(&archive);
         let mut pos = 0;
         for member in &self.files {
             checkpoint(cancel)?;
             let output = File::create_new(stage.path().join(&member.name)).map_err(|_| STORAGE)?;
-            if let Some(reader) = &mut gzip {
-                let skip = member.offset.checked_sub(pos).ok_or(INVALID)?;
-                std::io::copy(&mut reader.take(skip), &mut std::io::sink()).map_err(|_| INVALID)?;
-                copy_verified(
-                    reader.take(member.pin.bytes),
-                    &output,
-                    &member.pin,
-                    cancel,
-                    |_| {},
-                    INVALID,
-                )?;
-                pos = member.offset + member.pin.bytes;
-            } else {
-                let mut file = &archive;
-                file.seek(SeekFrom::Start(member.offset))
-                    .map_err(|_| INVALID)?;
-                copy_verified(
-                    DeflateDecoder::new(file),
-                    &output,
-                    &member.pin,
-                    cancel,
-                    |_| {},
-                    INVALID,
-                )?;
-            }
+            let skip = member.offset.checked_sub(pos).ok_or(INVALID)?;
+            std::io::copy(&mut (&mut reader).take(skip), &mut std::io::sink())
+                .map_err(|_| INVALID)?;
+            copy_verified(
+                (&mut reader).take(member.pin.bytes),
+                &output,
+                &member.pin,
+                cancel,
+                |_| {},
+                INVALID,
+            )?;
+            pos = member.offset + member.pin.bytes;
             output.sync_all().map_err(|_| STORAGE)?;
         }
         checkpoint(cancel)?;
@@ -264,17 +225,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_platform_has_separate_cuda_builds_and_the_previous_offline_cache() {
-        for os in ["windows", "linux"] {
-            for (key, suffix) in [
-                (Variant::Legacy, "gpu-1.23.2"),
-                (Variant::Cuda12, "gpu_cuda12-1.32.0"),
-                (Variant::Cuda13, "gpu_cuda13-1.32.0"),
-            ] {
-                let pkg = Package::get(os, key).expect("missing GPU build");
-                let name = pkg.archive;
-                assert!(name.contains(suffix));
-            }
+    fn only_linux_has_cuda_builds_and_the_previous_offline_cache() {
+        for (key, suffix) in [
+            (Variant::Legacy, "gpu-1.23.2"),
+            (Variant::Cuda12, "gpu_cuda12-1.32.0"),
+            (Variant::Cuda13, "gpu_cuda13-1.32.0"),
+        ] {
+            assert!(Package::get("windows", key).is_none());
+            let pkg = Package::get("linux", key).expect("missing GPU build");
+            let name = pkg.archive;
+            assert!(name.contains(suffix));
         }
     }
 
@@ -305,59 +265,97 @@ mod tests {
         }
         assert!(Package::get("macos", Variant::Cuda12).is_none());
         let root = tempfile::tempdir().unwrap();
-        for os in ["windows", "linux"] {
-            let pkg = Package::get(os, Variant::Cuda12).unwrap();
-            let cancelled = AtomicBool::new(false);
-            assert_eq!(
-                pkg.install(root.path(), false, &cancelled, |_| {})
-                    .unwrap_err(),
-                INVALID
-            );
-            assert_eq!(
-                pkg.stage(root.path(), b"truncated".as_slice(), &cancelled, |_| {})
-                    .unwrap_err(),
-                INVALID
-            );
-            assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
-        }
+        let pkg = Package::get("linux", Variant::Cuda12).unwrap();
+        let cancelled = AtomicBool::new(false);
+        assert_eq!(
+            pkg.install(root.path(), false, &cancelled, |_| {})
+                .unwrap_err(),
+            INVALID
+        );
+        assert_eq!(
+            pkg.stage(root.path(), b"truncated".as_slice(), &cancelled, |_| {})
+                .unwrap_err(),
+            INVALID
+        );
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
     }
 
     #[test]
-    #[ignore = "requires the four current official GPU archives in RESOGLIDE_GPU_ARCHIVES"]
+    fn linux_archive_extracts_only_pinned_ranges_and_reuses_verified_cache() {
+        use flate2::{Compression, write::GzEncoder};
+        let pin = |data: &[u8]| FilePin {
+            bytes: data.len() as u64,
+            sha256: format!("{:x}", Sha256::digest(data)),
+        };
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(b"skipORT---CUDA").unwrap();
+        let archive = encoder.finish().unwrap();
+        let package = Package {
+            archive: "fixture.tgz".into(),
+            pin: pin(&archive),
+            files: vec![
+                Member {
+                    name: "libonnxruntime.so.1".into(),
+                    offset: 4,
+                    pin: pin(b"ORT"),
+                },
+                Member {
+                    name: "libonnxruntime_providers_cuda.so".into(),
+                    offset: 10,
+                    pin: pin(b"CUDA"),
+                },
+            ],
+        };
+        let root = tempfile::tempdir().unwrap();
+        let cancel = AtomicBool::new(false);
+        package
+            .stage(root.path(), archive.as_slice(), &cancel, |_| {})
+            .unwrap();
+        let library = package.library(root.path()).unwrap();
+        assert_eq!(fs::read(&library).unwrap(), b"ORT");
+        package
+            .install(root.path(), false, &cancel, |_| {
+                panic!("unexpected download")
+            })
+            .unwrap();
+        fs::write(library, b"bad").unwrap();
+        assert!(package.library(root.path()).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires the two current Linux GPU archives in RESOGLIDE_GPU_ARCHIVES"]
     fn official_archives() {
         let Some(fixtures) = std::env::var_os("RESOGLIDE_GPU_ARCHIVES").map(PathBuf::from) else {
             return;
         };
-        for os in ["linux", "windows"] {
-            for variant in [Variant::Cuda12, Variant::Cuda13] {
-                let pkg = Package::get(os, variant).unwrap();
-                let root = tempfile::tempdir().unwrap();
-                let mut n = 0;
-                pkg.stage(
-                    root.path(),
-                    File::open(fixtures.join(&pkg.archive)).unwrap(),
-                    &AtomicBool::new(false),
-                    |v| n = v,
-                )
-                .unwrap();
-                assert_eq!(n, pkg.bytes());
-                let dir = pkg.verify(root.path()).unwrap();
-                pkg.install(root.path(), true, &AtomicBool::new(false), |_| {
-                    panic!("cache hit must not download")
-                })
-                .unwrap();
-                assert!(
-                    Package::get(os, Variant::Legacy)
-                        .unwrap()
-                        .verify(root.path())
-                        .is_err()
-                );
-                fs::write(dir.join("extra"), b"x").unwrap();
-                assert!(pkg.verify(root.path()).is_err());
-                fs::remove_file(dir.join("extra")).unwrap();
-                fs::write(dir.join(&pkg.files[0].name), b"x").unwrap();
-                assert!(pkg.verify(root.path()).is_err());
-            }
+        for variant in [Variant::Cuda12, Variant::Cuda13] {
+            let pkg = Package::get("linux", variant).unwrap();
+            let root = tempfile::tempdir().unwrap();
+            let mut n = 0;
+            pkg.stage(
+                root.path(),
+                File::open(fixtures.join(&pkg.archive)).unwrap(),
+                &AtomicBool::new(false),
+                |v| n = v,
+            )
+            .unwrap();
+            assert_eq!(n, pkg.bytes());
+            let dir = pkg.verify(root.path()).unwrap();
+            pkg.install(root.path(), true, &AtomicBool::new(false), |_| {
+                panic!("cache hit must not download")
+            })
+            .unwrap();
+            assert!(
+                Package::get("linux", Variant::Legacy)
+                    .unwrap()
+                    .verify(root.path())
+                    .is_err()
+            );
+            fs::write(dir.join("extra"), b"x").unwrap();
+            assert!(pkg.verify(root.path()).is_err());
+            fs::remove_file(dir.join("extra")).unwrap();
+            fs::write(dir.join(&pkg.files[0].name), b"x").unwrap();
+            assert!(pkg.verify(root.path()).is_err());
         }
     }
 }

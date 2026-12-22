@@ -2,6 +2,11 @@
 
 Official targets are **macOS Apple Silicon (arm64)**, **Windows x64**, and **Linux x64**.
 
+## v1.3.3
+
+- Windows x64 uses DirectML as its only GPU provider for inference. Earlier CUDA selections are ignored. CPU fallback and FFmpeg hardware codecs remain available.
+- Linux x64 retains CUDA 12 and 13, TensorRT 10, MIGraphX and OpenVINO.
+
 ## v1.3.2
 
 - Resolve compatible CUDA and cuDNN releases from NVIDIA on request. Offer optional TensorRT 10 installation and updates for Windows x64 with CUDA active.
