@@ -245,8 +245,10 @@ pub(crate) fn fill_sample(shape: Shape, sample: usize, input: &mut [f32]) {
             plane.fill((sample + 1) as f32 * 0.25);
             continue;
         }
+        let shift = (c / 3) * (sample + 2);
         for (y, row) in plane.chunks_exact_mut(w).enumerate() {
             for (x, p) in row.iter_mut().enumerate() {
+                let x = x.saturating_sub(shift);
                 let value = match (c % 3 + sample) % 3 {
                     0 => x * 255 / (w - 1).max(1),
                     1 => ((x / (sample + 1) + y / 5) % 2) * 255,
@@ -759,12 +761,19 @@ mod tests {
         };
         assert_eq!(shape.profile(), "1x7x128x192");
         assert_eq!(Shape::Tile.profile(), "1x3x140x140");
-        let plane = 192 * 128;
+        let [_, _, height, width] = shape.dims();
+        let plane = width * height;
         let mut input = vec![f32::NAN; 7 * plane];
         for (i, phase) in [0.25, 0.5, 0.75].into_iter().enumerate() {
             fill_sample(shape, i, &mut input);
             assert!(input.iter().all(|x| (0.0..=1.0).contains(x)));
-            assert_ne!(&input[..3 * plane], &input[3 * plane..6 * plane]);
+            let (first, rest) = input.split_at(3 * plane);
+            let second = &rest[..3 * plane];
+            assert!(first != second, "RIFE sample {i} has no motion");
+            let shift = i + 2;
+            for (before, after) in first.chunks_exact(width).zip(second.chunks_exact(width)) {
+                assert_eq!(&before[..width - shift], &after[shift..]);
+            }
             assert!(input[6 * plane..].iter().all(|&v| v == phase));
         }
         assert_eq!(candidates(&gpu((8, 9), 4096), true, shape), [Full, Tf32]);
