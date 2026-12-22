@@ -48,20 +48,39 @@ pub fn supports_tensorrt_setup() -> bool {
 }
 
 #[cfg(windows)]
-pub fn load_verified_tensorrt(dir: &Path, version: &str) -> std::result::Result<(), String> {
+pub fn load_verified_tensorrt(
+    dir: &Path,
+    version: &str,
+    verified: &std::collections::HashMap<String, std::fs::File>,
+) -> std::result::Result<(), String> {
     use libloading::os::windows::{
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, Library,
     };
     if !dir.is_absolute() || !supports_tensorrt_setup() {
         return Err("unsupported".into());
     }
+    // The builder requests its GPU-specific DLL by basename at engine build
+    // time. Preload it without adding the writable cache to the DLL search path.
+    let resources = crate::hardware::probe(None)
+        .gpus
+        .into_iter()
+        .filter(|gpu| gpu.supports_tensorrt10())
+        .map(|gpu| format!("nvinfer_builder_resource_sm{}{}_10.dll", gpu.cc.0, gpu.cc.1))
+        .filter(|name| verified.contains_key(name))
+        .collect::<std::collections::BTreeSet<_>>();
     let mut libs = Vec::new();
     for name in [
         "nvinfer_10.dll",
         "nvinfer_plugin_10.dll",
         "nvonnxparser_10.dll",
-    ] {
+    ]
+    .into_iter()
+    .chain(resources.iter().map(String::as_str))
+    {
         // CUDA is resident. Only the locked, verified directory and System32 may supply dependencies.
+        if !verified.contains_key(name) {
+            return Err("trt:load".into());
+        }
         let lib = unsafe {
             Library::load_with_flags(
                 dir.join(name),
@@ -478,6 +497,38 @@ fn verified_provider(plan: &Plan, session: &mut ort::session::Session) -> Result
     Ok(plan.evidence(&executed, provider::capabilities()))
 }
 
+// Only for independent still-image tiles. A temporal model can produce
+// different results for the same RGB bytes with different neighbours.
+#[derive(Default)]
+struct TileCache(Vec<(Vec<u8>, crate::media::Image, usize)>);
+
+impl TileCache {
+    fn infer(
+        &mut self,
+        tile: &crate::media::Image,
+        run: impl FnOnce() -> Result<crate::media::Image>,
+    ) -> Result<crate::media::Image> {
+        // All tiles of a frame have the same dimensions. Compare every byte
+        // and retain frequent patterns, bounded to four tiles (under 4 MiB).
+        if let Some((_, result, hits)) = self.0.iter_mut().find(|(rgb, _, _)| *rgb == tile.rgb) {
+            *hits += 1;
+            return Ok(result.clone());
+        }
+        let result = run()?;
+        if self.0.len() < 4 {
+            self.0.push((tile.rgb.clone(), result.clone(), 0));
+        } else if let Some((index, _)) = self.0.iter().enumerate().min_by_key(|(_, entry)| entry.2)
+        {
+            // Evict the oldest entry on ties, retaining the allocation.
+            let (mut rgb, mut output, _) = self.0.remove(index);
+            rgb.clone_from(&tile.rgb);
+            output.rgb.clone_from(&result.rgb);
+            self.0.push((rgb, output, 0));
+        }
+        Ok(result)
+    }
+}
+
 impl Engine {
     pub(crate) fn provider(&self) -> &str {
         &self.provider
@@ -490,9 +541,15 @@ impl Engine {
         (index, count): (u32, u32),
         report: &mut Report<'_>,
     ) -> Result<DynamicImage> {
+        let mut cache = TileCache::default();
         tiles::process(input, scale, self.native, denoise, |tile, n, total| {
-            let out = inference::run(tile, &mut self.session, self.native)
-                .map_err(|e| Failure("execution", e))?;
+            let mut run = || inference::run(tile, &mut self.session, self.native);
+            let out = if total > 4 {
+                cache.infer(tile, run)
+            } else {
+                run()
+            }
+            .map_err(|e| Failure("execution", e))?;
             if self.provider.is_empty() {
                 self.provider = verified_provider(&self.plan, &mut self.session)?;
             }
@@ -886,6 +943,31 @@ impl Runner {
 mod tests {
     use super::*;
     use crate::provider::Config;
+
+    #[test]
+    fn repeated_tiles_require_exact_rgb_and_successful_inference() {
+        use crate::media::Image;
+        let mut cache = TileCache::default();
+        let mut tile = Image {
+            w: 1,
+            h: 1,
+            rgb: vec![1, 2, 3],
+        };
+        assert!(cache.infer(&tile, || Err("failure".into())).is_err());
+        let mut first = cache.infer(&tile, || Ok(tile.clone())).unwrap();
+        first.rgb[2] = 4;
+        assert_eq!(cache.infer(&tile, || panic!()).unwrap().rgb, tile.rgb);
+        for value in 4..12 {
+            tile.rgb[2] = value;
+            assert_eq!(
+                cache.infer(&tile, || Ok(tile.clone())).unwrap().rgb,
+                tile.rgb
+            );
+        }
+        assert_eq!(cache.0.len(), 4);
+        tile.rgb[2] = 3;
+        assert_eq!(cache.infer(&tile, || panic!()).unwrap().rgb, tile.rgb);
+    }
 
     #[test]
     #[ignore = "requires verified Anime and CPU runtime"]

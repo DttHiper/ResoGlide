@@ -19,6 +19,9 @@ image-webp = "=0.2.5"
 fs2 = "=0.4.3"
 libloading = "=0.9.1"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_System_LibraryLoader"] }
+
 [workspace]
 members = ["src-tauri"]
 default-members = ["."]

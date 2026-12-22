@@ -482,11 +482,20 @@ pub(crate) fn prepare(
     } else if allow_probe {
         let modes = match key.device {
             Adapter::Native(_) => vec![Mode::Full, Mode::Tuned],
-            Adapter::Nvidia(device) => provider::capabilities()
-                .nvidia(device)
-                .map_or_else(Vec::new, |gpu| {
-                    candidates(gpu, matches!(plan.config, Config::TensorRt { .. }), shape)
-                }),
+            Adapter::Nvidia(device) => {
+                provider::capabilities()
+                    .nvidia(device)
+                    .map_or_else(Vec::new, |gpu| {
+                        let mut modes =
+                            candidates(gpu, matches!(plan.config, Config::TensorRt { .. }), shape);
+                        // A full FP16 engine would also lower the precision of the
+                        // protected prefix. Avoid compiling it for this export.
+                        if super::split_x4plus(&model.bytes, shape, false) {
+                            modes.retain(|m| *m != Mode::Fp16);
+                        }
+                        modes
+                    })
+            }
         };
         if modes.len() > 1 {
             return Some(Calibration { key, modes });
@@ -862,6 +871,22 @@ mod tests {
                 }
             }
             let verified = models::load(&path, None).unwrap();
+            if verified.spec.id == "x4plus" {
+                assert!(!super::super::split_x4plus(&verified.bytes, shape, true));
+                assert!(!super::super::split_x4plus(
+                    &verified.bytes,
+                    Shape::Triplet,
+                    false
+                ));
+                assert_eq!(
+                    super::super::split_x4plus(&verified.bytes, shape, false),
+                    cfg!(windows)
+                );
+                // The partition must be reproducible from the pinned public
+                // model on CI machines without CUDA or TensorRT.
+                let graph = super::super::partition_x4plus(&verified.bytes).unwrap();
+                assert_eq!(graph.len(), verified.bytes.len() + 46);
+            }
             let result = measure(&verified, Config::Cpu, shape, Full);
             assert_eq!(
                 result.err().unwrap().to_string(),

@@ -6,6 +6,7 @@ use std::{
     path::Path,
 };
 
+#[derive(Clone)]
 pub struct Image {
     pub w: u32,
     pub h: u32,
