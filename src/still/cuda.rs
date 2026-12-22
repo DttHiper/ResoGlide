@@ -145,10 +145,7 @@ fn linux_dependencies<T>(
 }
 
 #[cfg(windows)]
-use super::cuda_windows::{Loaded, dependencies};
-
-#[cfg(not(windows))]
-type Loaded = Library;
+use super::cuda_windows::dependencies;
 
 #[cfg(not(any(windows, target_os = "linux")))]
 fn dependencies(_: CudaTarget) -> (CudaCheck, Vec<Library>) {
@@ -165,7 +162,7 @@ fn dependencies(_: CudaTarget) -> (CudaCheck, Vec<Library>) {
 
 // Search all current 12.x toolkit directories first, even for an older cached ORT.
 // Discovery and activation must select the same set of libraries.
-fn probe_cuda12() -> (CudaCheck, Vec<Loaded>) {
+fn probe_cuda12() -> (CudaCheck, Vec<Library>) {
     let current = dependencies(CudaTarget::V12);
     if current.0.toolkit.as_deref() == Some("cuda:version12") {
         drop(current);
@@ -213,8 +210,6 @@ pub fn init_cuda_runtime(
     if let Some(issue) = check.toolkit.or(check.cudnn) {
         return Err(issue);
     }
-    #[cfg(windows)]
-    super::cuda_windows::enable_delay_loads(&libs)?;
     init_verified_runtime(path, cache, PackagedProvider::Cuda(major))
         .map_err(|_| "cuda:runtime".to_owned())?;
     // The execution provider may resolve symbols lazily until process exit.

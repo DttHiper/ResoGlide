@@ -213,44 +213,7 @@ fn load(path: &Path) -> Option<libloading::Library> {
 }
 
 #[cfg(windows)]
-pub(super) type Loaded = (libloading::Library, PathBuf);
-
-// ORT can reopen cuDNN by name even when the dispatcher is already resident.
-// Keep discovery side-effect free. Only activation commits process-wide search
-// directories, without inheriting the working directory or arbitrary PATH entries.
-#[cfg(windows)]
-pub(super) fn enable_delay_loads(libs: &[Loaded]) -> Result<(), String> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::System::LibraryLoader::{
-        AddDllDirectory, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, RemoveDllDirectory,
-        SetDefaultDllDirectories,
-    };
-    let mut cookies = Vec::new();
-    let dirs: std::collections::BTreeSet<_> = libs.iter().map(|(_, dir)| dir).collect();
-    for dir in dirs {
-        let wide: Vec<_> = dir.as_os_str().encode_wide().chain([0]).collect();
-        // SAFETY: load() succeeded on an absolute path in this directory.
-        let cookie = unsafe { AddDllDirectory(wide.as_ptr()) };
-        if cookie.is_null() {
-            for cookie in cookies {
-                unsafe { RemoveDllDirectory(cookie) };
-            }
-            return Err("cuda:runtime".into());
-        }
-        cookies.push(cookie);
-    }
-    // SAFETY: Use the documented safe search set for the lifetime of ORT.
-    if unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS) } == 0 {
-        for cookie in cookies {
-            unsafe { RemoveDllDirectory(cookie) };
-        }
-        return Err("cuda:runtime".into());
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-pub(super) fn dependencies(major: CudaTarget) -> (CudaCheck, Vec<Loaded>) {
+pub(super) fn dependencies(major: CudaTarget) -> (CudaCheck, Vec<libloading::Library>) {
     use ort::ep::cuda::{CUDA_DYLIBS, CUDNN_DYLIBS};
     let toolkit = match major {
         CudaTarget::Legacy12 | CudaTarget::V12 => CUDA_DYLIBS,
@@ -265,9 +228,9 @@ pub(super) fn dependencies(major: CudaTarget) -> (CudaCheck, Vec<Loaded>) {
         &directories(major, |key| std::env::var_os(key)),
         toolkit,
         CUDNN_DYLIBS,
-        |path| Some((load(path)?, path.parent()?.to_owned())),
-        |(lib, _)| major.check_runtime(lib),
-        |(lib, _)| major.matches_cudnn(lib),
+        load,
+        |lib| major.check_runtime(lib),
+        |lib| major.matches_cudnn(lib),
     )
 }
 

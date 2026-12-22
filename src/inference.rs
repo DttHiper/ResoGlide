@@ -147,9 +147,6 @@ fn engine_prefix(
     if let Some(build) = crate::still::TRT_VERSION.get() {
         environment.push_str(&format!("|{build}"));
     }
-    if split_x4plus(bytes, shape, fp16) {
-        environment.push_str("|x4plus-rrdb8-level1-static");
-    }
     Some(trt_cache_prefix(
         bytes,
         caps.cuda_driver(),
@@ -310,39 +307,6 @@ pub(crate) fn invalidate_trt_cache(
     {
         purge_trt_cache_prefix(dir, &prefix);
     }
-}
-
-fn split_x4plus(bytes: &[u8], shape: precision::Shape, fp16: bool) -> bool {
-    cfg!(windows)
-        && !fp16
-        && shape == precision::Shape::Tile
-        && crate::models::find("x4plus").is_some_and(|m| m.bytes == bytes.len() as u64)
-}
-
-// Only the pinned opset 17 export. Give ORT an exact identity boundary
-// (Neg twice) after RRDB 8. Excluding Neg and requiring 500 nodes keeps
-// the small, precision-sensitive prefix on CUDA FP32. The larger suffix
-// qualifies for TensorRT. Neither the weights nor the on-disk graph change.
-fn partition_x4plus(bytes: &[u8]) -> Result<Vec<u8>> {
-    let model = crate::models::find("x4plus").ok_or("Missing x4plus")?;
-    if bytes.len() as u64 != model.bytes || format!("{:x}", Sha256::digest(bytes)) != model.hash {
-        return Err("Unexpected x4plus graph".into());
-    }
-    // GraphProto length grows by 46 bytes. Replace only the eighth
-    // residual Add node and feed its original consumers through the boundary.
-    let mut graph = Vec::with_capacity(bytes.len() + 46);
-    graph.extend_from_slice(&bytes[..20]);
-    graph.extend_from_slice(b"\x94\xc1\xfc\x1f");
-    graph.extend_from_slice(&bytes[24..78966]);
-    graph.extend_from_slice(b"S\n\x19/body/body.7/Mul_output_0\n\x19/body/body.6/Add_output_0\x12\x04orig\x1a\x10/body/body.7/Add\"\x03Add");
-    graph.extend_from_slice(b"\n\x15\n\x04orig\x12\x08negative\"\x03Neg\n*\n\x08negative\x12\x19/body/body.7/Add_output_0\"\x03Neg");
-    graph.extend_from_slice(&bytes[79071..]);
-    if format!("{:x}", Sha256::digest(&graph))
-        != "2584064eef185c2a93f95efce011386e77f781ccafe45400f380b62e8c28b9d0"
-    {
-        return Err("Invalid x4plus partition".into());
-    }
-    Ok(graph)
 }
 
 fn build_cuda_ep(device: i32, mem_limit_mib: u32, tf32: bool) -> ExecutionProviderDispatch {
@@ -629,7 +593,6 @@ pub(crate) fn build_profile(
             .with_dimension_override("height", height as i64)?;
     }
     let mut active_trt_cache: Option<(PathBuf, String)> = None;
-    let mut partition = None;
     let mut active_bounded_cache: Option<PathBuf> = None;
     let mut active_migraphx_file: Option<PathBuf> = None;
     match config {
@@ -762,23 +725,11 @@ pub(crate) fn build_profile(
                 .with_fp16(fp16)
                 .with_int8(false)
                 .with_max_workspace_size(ws_mib << 20)
-                .with_context_memory_sharing(true);
-            if split_x4plus(bytes, input, fp16) {
-                use ort::ep::ArbitrarilyConfigurableExecutionProvider;
-                partition = Some(partition_x4plus(bytes)?);
-                trt = trt
-                    .with_builder_optimization_level(1)
-                    .with_min_subgraph_size(500)
-                    .with_arbitrary_config("trt_op_types_to_exclude", "Neg");
-            } else {
-                // The partitioned suffix has static feature maps as inputs.
-                // A profile for the original RGB input would miss its cache.
-                trt = trt
-                    .with_builder_optimization_level(3)
-                    .with_profile_min_shapes(&shape)
-                    .with_profile_opt_shapes(&shape)
-                    .with_profile_max_shapes(&shape);
-            }
+                .with_context_memory_sharing(true)
+                .with_builder_optimization_level(3)
+                .with_profile_min_shapes(&shape)
+                .with_profile_opt_shapes(&shape)
+                .with_profile_max_shapes(&shape);
             if let Some(cache_dir) =
                 crate::still::trt_cache_dir().and_then(|d| prepare_model_cache(d, true))
                 && let Some(cache_str) = cache_dir.to_str()
@@ -794,7 +745,7 @@ pub(crate) fn build_profile(
             builder = builder.with_execution_providers([trt.build().error_on_failure(), cuda])?;
         }
     }
-    match builder.commit_from_memory(partition.as_deref().unwrap_or(bytes)) {
+    match builder.commit_from_memory(bytes) {
         Ok(session) => {
             if let Some((cache_dir, _)) = active_trt_cache {
                 prune_trt_cache(&cache_dir, MAX_TRT_CACHE_BYTES, MAX_TRT_CACHE_FILES);
