@@ -49,9 +49,9 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-## RealBasicVSR
+## Real-ESRGAN video upscaling
 
-Kelvin C.K. Chan, Shangchen Zhou, Xiangyu Xu and Chen Change Loy, *Investigating Tradeoffs in Real-World Video Super-Resolution* (CVPR 2022). [Original project](https://github.com/ckkelvinchan/RealBasicVSR) and [OpenMMLab MMagic](https://github.com/open-mmlab/mmagic/tree/main/configs/real_basicvsr) code is licensed under Apache-2.0. The REDS 150k checkpoint is obtained separately from OpenMMLab or imported locally. The installer includes no weights. The code license does not establish separate rights to redistribute the checkpoint.
+AnimeVideo-v3 and General-x4v3 use the [SRVGGNetCompact architecture](https://github.com/xinntao/Real-ESRGAN/blob/master/realesrgan/archs/srvgg_arch.py) by Xintao Wang, © 2021. The reference code uses the BSD 3-Clause license reproduced above. Users can download the original checkpoints from [Real-ESRGAN v0.2.5.0](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0) or import them offline. ResoGlide includes weight-free graph recipes. No rights to redistribute the checkpoints are assumed.
 
 ## RIFE v4.25 Lite (Practical-RIFE)
 

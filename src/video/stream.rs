@@ -1517,9 +1517,11 @@ impl FfmpegFrameEncoder {
         // Closing stdin signals clean EOF to FFmpeg so it flushes the container trailer.
         drop(stdin);
 
-        let (code, success, stderr) = self
-            .guard
-            .wait_with_timeout("encode finalize", self.config.limits.io_timeout)?;
+        let (code, success, stderr) = self.guard.wait_for_output(
+            "encode finalize",
+            self.config.limits.io_timeout,
+            self.temp_file.as_ref().map(NamedTempFile::as_file),
+        )?;
 
         if !success || (self.pts_digest.is_some() && !stderr.is_empty()) {
             return Err(VideoError::ProcessFailed {

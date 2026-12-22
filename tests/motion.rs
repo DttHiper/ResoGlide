@@ -200,3 +200,53 @@ fn webp_disposal_and_alpha_blending() -> Result<()> {
     assert_eq!(third.get_pixel(14, 3).0, [0, 0, 255, 255]);
     Ok(())
 }
+
+#[test]
+#[ignore = "requires the verified model and ONNX Runtime"]
+fn pause_and_resume_tiles_frames_and_exports() -> Result<()> {
+    use resoglide_core::{
+        control::{Command, Session, request},
+        still,
+    };
+    let _guard = LOCK.lock().unwrap();
+    reset();
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("input.gif");
+    fixture(&input)?;
+    let clip = read(&input)?;
+    let model = std::env::var_os("RESOGLIDE_MODEL").unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let session = Session::start(false, move |id, state| {
+        let _ = tx.send((id, state));
+    })
+    .unwrap();
+    let (id, _) = rx.recv().unwrap();
+    let helper = std::thread::spawn(move || {
+        for _ in 0..4 {
+            for expected in ["pausing", "paused"] {
+                assert_eq!(rx.recv().unwrap().1, expected);
+            }
+            assert!(request(id, Command::Resume));
+            assert_eq!(rx.recv().unwrap().1, "running");
+        }
+    });
+    let pause = |n| {
+        if n == 1 {
+            assert!(request(id, Command::Pause))
+        }
+    };
+    let image = resoglide_core::Picture::new_rgb8(193, 167);
+    let (out, _) = still::enhance(&image, model.as_ref(), 2, false, |n, _, _| pause(n))?;
+    assert_eq!((out.width(), out.height()), (386, 334));
+    let (enhanced, _) = clip.enhance(model.as_ref(), 2, false, |n, _, _| pause(n))?;
+    for name in ["result.gif", "result.webp"] {
+        let path = dir.path().join(name);
+        enhanced.save(&path, true, |n, _| pause(n))?;
+        let output = read(&path)?;
+        assert_eq!(output.delays, clip.delays);
+        assert_eq!(output.plays, clip.plays);
+    }
+    drop(session);
+    helper.join().unwrap();
+    Ok(())
+}

@@ -155,6 +155,9 @@ jobs:
           curl -fsSL 'https://huggingface.co/skillsafe-ai/realesrgan-x4plus-anime-6b/resolve/c001be50fae1c7a2bae8b2b4dec5e6fcbdbcca96/model.onnx' -o model.onnx
           curl -fsSL 'https://huggingface.co/skillsafe-ai/realesrgan-x2plus/resolve/8166b63ed4baafea3c2867a01050c6af919527d7/model.onnx' -o 2model.onnx
           curl -fsSL 'https://huggingface.co/skillsafe-ai/realesrgan-x4plus/resolve/107475e49b7d46412cc966481efccc3500955801/model.onnx' -o 4model.onnx
+          for name in realesr-animevideov3 realesr-general-x4v3; do
+            curl --proto '=https' --proto-redir '=https' -fsSL "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/$name.pth" -o "$name.pth"
+          done
           export PAYLOAD_TARGET="$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')"
           python_bin=python3
           if [[ "$RUNNER_OS" == Windows ]]; then python_bin=python; fi
@@ -166,6 +169,13 @@ jobs:
           const archive="${{ matrix.archive }}"
           for(const [file,hash] of [["2model.onnx","7eb5e9eb507df603c0c04b49b23c86a362e0a01575bfbbac891d970f9c331888"],["4model.onnx","4851ec156207d271f5328605d0582eeb851e656227da8aca093ced9e60789291"],[archive,"${{ matrix.sha }}"],["model.onnx","9a029dae374b2cd4c3eb2dbbed857e22e6d785687c767aa12828e7356b9fb378"]]){
             if(createHash("sha256").update(readFileSync(file)).digest("hex")!==hash) throw Error(file)
+          }
+          for (const [key,file,hash] of [
+            ["RESOGLIDE_ANIMEVIDEO","realesr-animevideov3.pth","b8a8376811077954d82ca3fcf476f1ac3da3e8a68a4f4d71363008000a18b75d"],
+            ["RESOGLIDE_GENERAL_VIDEO","realesr-general-x4v3.pth","8dc7edb9ac80ccdc30c3a5dca6616509367f05fbc184ad95b731f05bece96292"]
+          ]) {
+            if (createHash("sha256").update(readFileSync(file)).digest("hex") !== hash) throw Error(file)
+            appendFileSync(process.env.GITHUB_ENV,key+"="+resolve(file)+"\n")
           }
           const dir=resolve("../payload",process.env.PAYLOAD_TARGET,"inference")
           appendFileSync(process.env.GITHUB_ENV,"RESOGLIDE_TEST_ROOT="+resolve("..")+"\n")
@@ -181,12 +191,12 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then python_bin=python; fi
           "$python_bin" -B scripts/test_license_audit.py
           "$python_bin" -B scripts/license_audit.py check --target "$host"
-      # The Core ML comparison requires separately obtained video weights.
-      - run: cargo test --workspace --release --locked -- --include-ignored --skip realbasicvsr_coreml_matches_cpu
+      # The local Core ML comparison also requires a separate RIFE checkpoint.
+      - run: cargo test --workspace --release --locked -- --include-ignored --skip video_upscalers_coreml_vs_cpu
       - name: Check packaged discovery offline without developer overrides
         shell: bash
         run: |
-          unset RESOGLIDE_MODEL RESOGLIDE_PHOTOS ORT_DYLIB_PATH RESOGLIDE_FFMPEG_PATH RESOGLIDE_FFPROBE_PATH
+          unset RESOGLIDE_MODEL RESOGLIDE_PHOTOS RESOGLIDE_ANIMEVIDEO RESOGLIDE_GENERAL_VIDEO ORT_DYLIB_PATH RESOGLIDE_FFMPEG_PATH RESOGLIDE_FFPROBE_PATH
           cargo test -p resoglide --release --locked --offline --features packaged payload:: -- --include-ignored
       - run: cargo build --workspace --release --locked
       - if: runner.os == 'macOS'

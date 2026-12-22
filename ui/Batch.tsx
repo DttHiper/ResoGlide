@@ -66,6 +66,8 @@ function Thumb({ job }: { job: Job }) {
 	);
 }
 type Props = {
+	controls: React.ReactNode;
+	status: string;
 	q: Queue;
 	models: Model[];
 	hardware?: HardwareStatus;
@@ -82,6 +84,8 @@ type Props = {
 	work: (fn: () => Promise<void>) => Promise<void>;
 };
 export function Batch({
+	controls,
+	status,
 	q,
 	models,
 	hardware,
@@ -199,10 +203,10 @@ export function Batch({
 			}
 		});
 	}
-	const action = opening ? (
+	const primary = opening ? (
 		<button
 			type="button"
-			className="action"
+			className={controls ? "stop-job" : "action"}
 			onClick={() => void invoke("cancel")}
 		>
 			<Square />
@@ -211,7 +215,7 @@ export function Batch({
 	) : running ? (
 		<button
 			type="button"
-			className="action"
+			className={controls ? "stop-job" : "action"}
 			disabled={editing || (!pending.length && active?.stopping)}
 			onClick={() => void edit({ type: "cancel" })}
 		>
@@ -232,6 +236,14 @@ export function Batch({
 	const waiting = t("Pending", "Bekleyen");
 	const review = q.jobs.filter((j) => j.review).length;
 	const failed = q.jobs.filter((j) => j.state === "failed" && !j.review).length;
+	const action = controls ? (
+		<div className="job-controls">
+			{controls}
+			{primary}
+		</div>
+	) : (
+		primary
+	);
 	const cancelled = q.jobs.filter((j) => j.state === "cancelled").length;
 	const folder = t("Output folder", "Çıktı klasörü");
 	return (
@@ -391,11 +403,13 @@ export function Batch({
 										{j.state === "completed" && <Check />}
 										{j.stopping
 											? t("Cancelling…", "İptal ediliyor…")
-											: live && j.done >= j.tiles
-												? t("Exporting", "Dışa aktarılıyor")
-												: j.review
-													? t("Needs review", "Kontrol gerekli")
-													: names[j.state]}
+											: live && status
+												? status
+												: live && j.done >= j.tiles
+													? t("Exporting", "Dışa aktarılıyor")
+													: j.review
+														? t("Needs review", "Kontrol gerekli")
+														: names[j.state]}
 										{live && (
 											<>
 												<small>
@@ -530,12 +544,16 @@ export function Batch({
 							{models
 								.filter((m) => m.kind === "upscale")
 								.map((m) => (
-								<option key={m.id} value={m.id} disabled={m.status !== "ready"}>
-									{m.name}
-									{m.status !== "ready" &&
-										` · ${t("Unavailable", "Kullanılamıyor")}`}
-								</option>
-							))}
+									<option
+										key={m.id}
+										value={m.id}
+										disabled={m.status !== "ready"}
+									>
+										{m.name}
+										{m.status !== "ready" &&
+											` · ${t("Unavailable", "Kullanılamıyor")}`}
+									</option>
+								))}
 						</select>
 					</label>
 					<button type="button" className="manage-batch" onClick={manage}>
@@ -728,11 +746,12 @@ export function Batch({
 					</p>
 				)}
 				<span role="status">
-					{opening
-						? t("Reading files…", "Dosyalar okunuyor…")
-						: running
-							? `${settled} / ${q.jobs.length}${eta(seconds)}`
-							: `${pending.length} ${waiting} · ${completed.length} ${names.completed}`}
+					{status ||
+						(opening
+							? t("Reading files…", "Dosyalar okunuyor…")
+							: running
+								? `${settled} / ${q.jobs.length}${eta(seconds)}`
+								: `${pending.length} ${waiting} · ${completed.length} ${names.completed}`)}
 					{review > 0 && ` · ${review} ${t("to review", "kontrol gerekli")}`}
 					{failed > 0 && ` · ${failed} ${names.failed}`}
 					{cancelled > 0 && ` · ${cancelled} ${names.cancelled}`}

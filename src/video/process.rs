@@ -316,6 +316,18 @@ impl ChildGuard {
         operation: &str,
         timeout: Duration,
     ) -> Result<(Option<i32>, bool, String), VideoError> {
+        self.wait_for_output(operation, timeout, None)
+    }
+
+    /// Large software encoders can still be draining lookahead frames at EOF.
+    /// Only extend the wait if the open output file has grown since the last
+    /// deadline. Even continuous writes cannot keep a process alive forever.
+    pub(super) fn wait_for_output(
+        &mut self,
+        operation: &str,
+        timeout: Duration,
+        output: Option<&std::fs::File>,
+    ) -> Result<(Option<i32>, bool, String), VideoError> {
         self.stop_watcher();
         if self.was_cancelled() || crate::is_cancelled() {
             let _ = self.terminate();
@@ -326,7 +338,10 @@ impl ChildGuard {
             return Ok((Some(0), true, self.collect_stderr()));
         };
 
-        let deadline = Instant::now() + timeout;
+        let output_len = || output?.metadata().ok().map(|m| m.len());
+        let mut previous = output_len();
+        let timer = crate::control::ActiveTimer::now();
+        let mut deadline = timeout;
         let status = loop {
             if let Err(VideoError::Cancelled) = check_cancelled() {
                 let _ = child.kill();
@@ -337,13 +352,21 @@ impl ChildGuard {
             match child.try_wait()? {
                 Some(status) => break status,
                 None => {
-                    if Instant::now() >= deadline {
+                    if timer.elapsed() >= deadline {
+                        if deadline < timeout.saturating_mul(8)
+                            && let (Some(before), Some(now)) = (previous, output_len())
+                            && now > before
+                        {
+                            previous = Some(now);
+                            deadline = deadline.saturating_add(timeout);
+                            continue;
+                        }
                         let _ = child.kill();
                         let _ = child.wait();
                         let _ = self.collect_stderr();
                         return Err(VideoError::Timeout {
                             operation: operation.to_string(),
-                            timeout_ms: timeout.as_millis().min(u64::MAX as u128) as u64,
+                            timeout_ms: deadline.as_millis().min(u64::MAX as u128) as u64,
                         });
                     }
                     thread::sleep(POLL_INTERVAL);
@@ -481,6 +504,33 @@ mod tests {
         );
         crate::reset();
         assert!(matches!(cancel_res, Err(VideoError::Cancelled)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn encoder_flush_extends_only_while_output_grows() {
+        let _guard = crate::CANCEL_LOCK.lock().unwrap();
+        crate::reset();
+        let output = tempfile::tempfile().unwrap();
+        let writer = output.try_clone().unwrap();
+        let child = Command::new("/bin/sleep").arg("5").spawn().unwrap();
+        let mut guard = ChildGuard::new("encoder", child, 1024);
+        let write = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            writer.set_len(4096).unwrap();
+        });
+        let result =
+            guard.wait_for_output("encode finalize", Duration::from_millis(300), Some(&output));
+        write.join().unwrap();
+        // The first interval saw progress. The next one was idle.
+        assert!(matches!(
+            result,
+            Err(VideoError::Timeout {
+                timeout_ms: 600,
+                ..
+            })
+        ));
+        assert!(guard.child.lock().unwrap().is_none());
     }
 
     #[cfg(unix)]

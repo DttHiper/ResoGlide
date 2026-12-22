@@ -12,7 +12,6 @@ use std::{
     fs::File,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::Instant,
 };
 use tauri::{AppHandle, Manager, ipc::Response};
 use tauri_plugin_dialog::DialogExt;
@@ -605,9 +604,9 @@ fn run(
     queue: &Shared,
     lib: &Library,
     dir: &Path,
+    mut cache: Option<still::Runner>,
     mut record: impl FnMut(history::Record),
 ) -> Reply<()> {
-    let mut cache = None;
     loop {
         let job = {
             let mut q = queue.lock().unwrap();
@@ -623,7 +622,7 @@ fn run(
             job
         };
         let timestamp = history::now();
-        let start = Instant::now();
+        let start = resoglide_core::control::ActiveTimer::now();
         let elapsed = || start.elapsed().as_millis() as u64;
         let result = execute(&job, dir, lib, &mut cache, |done, p| {
             let mut q = queue.lock().unwrap();
@@ -843,8 +842,14 @@ pub async fn run_queue(app: AppHandle) -> Reply<Queue> {
             dir
         };
         let result = (|| -> Reply<()> {
+            let _session = crate::media_session(&app, false)?;
             assets::init(&app)?;
-            run(&state, &lib, &dir, |r| {
+            let cached =
+                crate::library::Warmup::take(&app, models::ModelKind::Upscale).filter(|r| {
+                    lib.path(r.model_spec())
+                        .is_ok_and(|path| r.check_file(&path).is_ok())
+                });
+            run(&state, &lib, &dir, cached, |r| {
                 history::save(&app, |s| s.append(vec![r]));
             })
         })();

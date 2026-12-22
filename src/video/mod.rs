@@ -609,6 +609,7 @@ pub enum VideoError {
     RecoveryIncompatible(String),
     UnsupportedRecovery(String),
     UnsafeWorkspacePath(String),
+    SavedForLater,
     Cancelled,
     Io(std::io::Error),
 }
@@ -692,6 +693,7 @@ impl fmt::Display for VideoError {
                 write!(f, "Checkpointed video recovery is not supported: {msg}")
             }
             Self::UnsafeWorkspacePath(msg) => write!(f, "Unsafe video workspace path: {msg}"),
+            Self::SavedForLater => f.write_str("Video checkpoint saved"),
             Self::Cancelled => f.write_str("Cancelled"),
             Self::Io(err) => write!(f, "Video I/O error: {err}"),
         }

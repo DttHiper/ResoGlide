@@ -1,3 +1,9 @@
+export const videoModes = [
+	{ id: "animevideov3", name: "AnimeVideo-v3", en: "Fast", tr: "Hızlı" },
+	{ id: "general-x4v3", name: "General-x4v3", en: "Quality", tr: "Kaliteli" },
+] as const;
+export type VideoModel = (typeof videoModes)[number]["id"];
+
 export type Clip = {
 	fps: number;
 	mode: string;
@@ -37,8 +43,8 @@ export const initialVideo: Plan = {
 	target: null,
 	copy: false,
 };
-export function videoModelsReady(plan: Plan, vsr: boolean, rife: boolean) {
-	return (!plan.spatial || vsr) && (plan.target === null || rife);
+export function videoModelsReady(plan: Plan, upscaler: boolean, rife: boolean) {
+	return (!plan.spatial || upscaler) && (plan.target === null || rife);
 }
 export function canDouble(v: Clip) {
 	return v.mode === "CFR" && v.fps <= 60;
@@ -97,4 +103,26 @@ export function stage(s: string, tr: boolean) {
 		Failed: ["Failed", "Başarısız"],
 	};
 	return labels[s]?.[tr ? 1 : 0] ?? s;
+}
+
+// Completed frames exclude the tile currently being processed. A frame commit
+// resets its tile count to zero, so it advances the total only once.
+export function frameProgress(
+	stage: string,
+	frames: number,
+	total: number | null,
+	tiles: number,
+	tileCount: number,
+) {
+	if (
+		stage !== "Enhancing" ||
+		tileCount <= 1 ||
+		(total !== null && frames >= total)
+	)
+		return undefined;
+	return {
+		tiles,
+		tileCount,
+		value: frames + tiles / tileCount,
+	};
 }

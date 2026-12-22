@@ -7,7 +7,7 @@
 //! - Cancellation during processing, checkpoint creation and final assembly.
 //! - Interrupted final publication (before and after `persist_noclobber`).
 //! - CFR (`30000/1001`), VFR, multi-audio sync, Unicode paths & safe cleanup.
-//! - Long deterministic streaming stress test (600 frames) with RSS & storage metrics.
+//! - Long deterministic streaming stress test (600 frames) with bounded metadata and checkpoint size checks.
 //! - Real Apple Silicon AI (Real-ESRGAN) terminated-process recovery comparing
 //!   uninterrupted vs resumed output on all 8 quality/timeline/audio/frame metrics.
 
@@ -334,62 +334,8 @@ fn pixel_diff_stats(a: &[u8], b: &[u8]) -> (u8, f64, f64) {
     (max_diff, mean_abs, psnr)
 }
 
-#[cfg(target_os = "macos")]
-fn peak_rss_mib() -> Option<f64> {
-    #[repr(C)]
-    struct Timeval {
-        tv_sec: i64,
-        tv_usec: i32,
-        _pad: i32,
-    }
-    #[repr(C)]
-    struct Rusage {
-        ru_utime: Timeval,
-        ru_stime: Timeval,
-        ru_maxrss: i64,
-        _rest: [i64; 13],
-    }
-    unsafe extern "C" {
-        fn getrusage(who: i32, usage: *mut Rusage) -> i32;
-    }
-    let mut usage = std::mem::MaybeUninit::<Rusage>::zeroed();
-    // SAFETY: `getrusage(RUSAGE_SELF=0, ...)` writes into the valid struct pointer.
-    let rc = unsafe { getrusage(0, usage.as_mut_ptr()) };
-    if rc == 0 {
-        let u = unsafe { usage.assume_init() };
-        Some(u.ru_maxrss as f64 / (1024.0 * 1024.0))
-    } else {
-        None
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn peak_rss_mib() -> Option<f64> {
-    None
-}
-
-fn find_local_assets() -> Option<(PathBuf, PathBuf)> {
-    let ort = std::env::var_os("ORT_DYLIB_PATH")
-        .map(PathBuf::from)
-        .filter(|p| p.is_file())
-        .or_else(|| {
-            let home = std::env::var_os("HOME").map(PathBuf::from)?;
-            let app_ort = home.join(
-                "Library/Application Support/studio.resoglide.desktop/inference/libonnxruntime.1.23.2.dylib",
-            );
-            app_ort.is_file().then_some(app_ort)
-        })?;
-    let anime = std::env::var_os("RESOGLIDE_MODEL")
-        .map(PathBuf::from)
-        .filter(|p| p.is_file())
-        .or_else(|| {
-            let home = std::env::var_os("HOME").map(PathBuf::from)?;
-            let app_model = home
-                .join("Library/Application Support/studio.resoglide.desktop/inference/model.onnx");
-            app_model.is_file().then_some(app_model)
-        })?;
-    Some((ort, anime))
-}
+mod support;
+use support::video_assets;
 
 /// Deterministic processor that fails (simulating interruption) after a
 /// configured number of processed frames.
@@ -526,9 +472,9 @@ fn child_process_real_ai_kill_helper() {
     let job_id = std::env::var("RESOGLIDE_TEST_AI_KILL_JOB_ID")
         .expect("RESOGLIDE_TEST_AI_KILL_JOB_ID required");
 
-    let (ort_path, model_path) = find_local_assets().expect("local ORT + Anime 6B required");
+    let (ort_path, model_path) = video_assets().expect("local ORT + AnimeVideo-v3 required");
     still::init_runtime(&ort_path).unwrap();
-    let verified = models::load(&model_path, None).unwrap();
+    let verified = models::load(&model_path, models::find("animevideov3")).unwrap();
     let mut runner = still::Runner::with_preference(verified, provider::Preference::Automatic);
     let rt = discover_runtime(&DiscoveryConfig::default()).unwrap();
     let ws = VideoWorkspace::open_or_create(&ws_root).unwrap();
@@ -564,6 +510,72 @@ fn child_process_real_ai_kill_helper() {
             }
         },
     );
+}
+
+#[test]
+fn timeout_keeps_committed_frames_resumable() {
+    struct TimeoutOnFourth;
+    impl FrameProcessor for TimeoutOnFourth {
+        fn output_format(&self, input: FrameFormat) -> Result<FrameFormat, VideoError> {
+            Ok(input)
+        }
+
+        fn process_frame(&mut self, frame: VideoFrame) -> Result<VideoFrame, VideoError> {
+            if frame.timestamp.index == 3 {
+                return Err(VideoError::Timeout {
+                    operation: "encode finalize".into(),
+                    timeout_ms: 30_000,
+                });
+            }
+            Ok(frame)
+        }
+    }
+
+    let _serial = serial_lock();
+    let Ok(rt) = discover_runtime(&DiscoveryConfig::default()) else {
+        eprintln!("Skipping timeout recovery without FFmpeg");
+        return;
+    };
+    reset_cancel();
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = VideoWorkspace::open_or_create(tmp.path().join("jobs")).unwrap();
+    let src = generate_cfr_ntsc_fixture(&rt, tmp.path(), "input.mp4", 32, 24, 6);
+    let out = tmp.path().join("result.mp4");
+    let opts = VideoEnhanceOptions::default();
+    let rec = RecoveryOptions {
+        job_id: Some("test_timeout".into()),
+        segment_max_frames: Some(3),
+        ..Default::default()
+    };
+    let err = run_checkpointed_pipeline(
+        &rt,
+        &ws,
+        &src,
+        &out,
+        &mut TimeoutOnFourth,
+        &opts,
+        &rec,
+        |_| {},
+    )
+    .unwrap_err();
+    assert!(matches!(err, VideoError::Timeout { .. }));
+    assert!(!out.exists());
+    let job = load_manifest(&ws.job_dir("test_timeout").unwrap(), &opts.limits).unwrap();
+    assert_eq!(job.state, VideoJobState::Resumable);
+    assert!(job.recovery_eligible);
+    let resumed = run_checkpointed_pipeline(
+        &rt,
+        &ws,
+        &src,
+        &out,
+        &mut IdentityProcessor,
+        &opts,
+        &rec,
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(resumed.frames_reused, 3);
+    assert_eq!(resumed.frames_processed, 3);
 }
 
 #[test]
@@ -1420,17 +1432,6 @@ fn long_deterministic_streaming_stress_test_if_ffmpeg_available() {
     );
 
     let raw_600_bytes = 160u64 * 120 * 3 * 600;
-    let compression_ratio = resumed.peak_checkpoint_bytes as f64 / raw_600_bytes as f64;
-    let rss = peak_rss_mib();
-    eprintln!(
-        "[M4.4 stress 600f 30000/1001] reused=300 processed=300 peak_ckpt={}B raw={}B ratio={:.3} recovery={}ms assembly={}ms peak_rss={:?}MiB",
-        resumed.peak_checkpoint_bytes,
-        raw_600_bytes,
-        compression_ratio,
-        resumed.recovery_overhead_ms,
-        resumed.assembly_ms,
-        rss
-    );
     assert!(
         resumed.peak_checkpoint_bytes < raw_600_bytes,
         "FFV1-in-NUT checkpoints should be smaller than raw RGB24"
@@ -1444,8 +1445,8 @@ fn real_ai_terminated_process_recovery_and_provider_policy_if_available() {
         eprintln!("Skipping real AI recovery test: local FFmpeg not found");
         return;
     };
-    let Some((ort_path, model_path)) = find_local_assets() else {
-        eprintln!("Skipping real AI recovery test: local ORT / Anime 6B not found");
+    let Some((ort_path, model_path)) = video_assets() else {
+        eprintln!("Skipping real AI recovery test: local ORT / AnimeVideo-v3 not found");
         return;
     };
     reset_cancel();
@@ -1470,7 +1471,7 @@ fn real_ai_terminated_process_recovery_and_provider_policy_if_available() {
 
     // 1. Uninterrupted reference run (capturing pre-encoding enhanced RGB frames).
     let ref_out = tmp.path().join("uninterrupted_ref.mp4");
-    let verified_ref = models::load(&model_path, None).unwrap();
+    let verified_ref = models::load(&model_path, models::find("animevideov3")).unwrap();
     let mut ref_runner =
         still::Runner::with_preference(verified_ref, provider::Preference::Automatic);
     let mut ref_pre_encode: Vec<VideoFrame> = Vec::new();
@@ -1773,7 +1774,7 @@ fn real_ai_terminated_process_recovery_and_provider_policy_if_available() {
     save_manifest_atomic(&webm_job_dir, &wm, &webm_opts.limits).unwrap();
 
     // Resume using CPU-only runner (simulating fallback after GPU unavailable on restart).
-    let verified_cpu = models::load(&model_path, None).unwrap();
+    let verified_cpu = models::load(&model_path, models::find("animevideov3")).unwrap();
     let mut cpu_runner = still::Runner::with_preference(verified_cpu, provider::Preference::Cpu);
     let webm_resumed = resume_video_job(
         &rt,
@@ -1867,14 +1868,13 @@ fn interpolation_cadence_and_motion_if_available() {
             .primary_video;
         let timeline = result.encode.timeline_verification.unwrap();
         eprintln!(
-            "{rate} -> {target} frames={} fps={:?} duration={:?} pts_err={:?} checkpoint={} elapsed={elapsed:?} assembly={} ms rss={:?}",
+            "{rate} -> {target} frames={} fps={:?} duration={:?} pts_err={:?} checkpoint={} elapsed={elapsed:?} assembly={} ms",
             result.encode.frames_encoded,
             video.avg_frame_rate,
             video.duration_secs,
             timeline.max_video_pts_diff_secs,
             result.peak_checkpoint_bytes,
-            result.assembly_ms,
-            peak_rss_mib()
+            result.assembly_ms
         );
         assert_eq!(result.encode.frames_encoded, count);
         assert_eq!(
@@ -2032,101 +2032,162 @@ fn interpolation_vfr_recovery_audio_and_cancellation_if_available() {
 }
 
 #[test]
-fn realbasicvsr_combined_if_available() {
+fn video_modes_combined_if_available() {
     let _serial = serial_lock();
-    let (Some(ort), Some(model), Some(rife)) = (
+    let (Some(ort), Some(fast), Some(quality), Some(rife)) = (
         std::env::var_os("ORT_DYLIB_PATH"),
-        std::env::var_os("RESOGLIDE_REALBASICVSR"),
+        std::env::var_os("RESOGLIDE_ANIMEVIDEO"),
+        std::env::var_os("RESOGLIDE_GENERAL_VIDEO"),
         std::env::var_os("RESOGLIDE_RIFE"),
     ) else {
         eprintln!(
-            "Skipping combined interpolation: set ORT_DYLIB_PATH, RESOGLIDE_REALBASICVSR and RESOGLIDE_RIFE"
+            "Skipping combined interpolation without both video checkpoints, RIFE and ONNX Runtime"
         );
         return;
     };
-    let rt = discover_runtime(&DiscoveryConfig::default()).unwrap();
-    reset_cancel();
     still::init_runtime(&PathBuf::from(ort)).unwrap();
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = VideoWorkspace::open_or_create(tmp.path().join("jobs")).unwrap();
-    let src = generate_cfr_ntsc_fixture(&rt, tmp.path(), "combined.mp4", 32, 24, 6);
-    let opts = VideoEnhanceOptions {
-        scale: 2,
-        ..Default::default()
-    };
-    let mut runner = still::Runner::with_preference(
-        models::load(&PathBuf::from(model), models::find("realbasicvsr")).unwrap(),
-        provider::Preference::Cpu,
-    );
-    let mut rec = RecoveryOptions {
-        interpolation: Some(video::FrameRateEnhancement::RifeDouble),
-        rife_model_path: Some(rife.into()),
-        rife_preference: provider::Preference::Cpu,
-        segment_max_frames: Some(3),
-        ..Default::default()
-    };
-    let out = tmp.path().join("result.mp4");
-    let mut originals = Vec::new();
-    let mut samples = Vec::new();
-    let result = enhance_video_resumable_inspecting(
-        &rt,
-        &mut runner,
-        &ws,
-        &src,
-        &out,
-        &opts,
-        &rec,
-        |_| {},
-        |_, frame| originals.push(frame.data.clone()),
-        |frame| samples.push(frame.data.clone()),
-    )
-    .unwrap();
-    assert_eq!(result.frames_processed, 6);
-    assert_eq!(samples.len(), 12);
-    assert_eq!(originals.len(), 6);
-    assert!(originals.iter().eq(samples.iter().step_by(2)));
-    assert_eq!(samples[10], samples[11]);
-    assert_eq!(result.summary.encode.format, FrameFormat::rgb24(64, 48));
-    assert_eq!(
-        audio_stream_packet_sha256(&rt, &src, 0),
-        audio_stream_packet_sha256(&rt, &out, 0)
-    );
+    let models = [
+        ("animevideov3", PathBuf::from(fast)),
+        ("general-x4v3", PathBuf::from(quality)),
+    ];
+    for (i, (id, model)) in models.iter().enumerate() {
+        let rt = discover_runtime(&DiscoveryConfig::default()).unwrap();
+        reset_cancel();
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = VideoWorkspace::open_or_create(tmp.path().join("jobs")).unwrap();
+        let src = generate_cfr_ntsc_fixture(&rt, tmp.path(), "combined.mp4", 32, 24, 6);
+        let opts = VideoEnhanceOptions {
+            scale: 2,
+            ..Default::default()
+        };
+        let mut runner = still::Runner::with_preference(
+            models::load(model, models::find(id)).unwrap(),
+            provider::Preference::Cpu,
+        );
+        let mut rec = RecoveryOptions {
+            interpolation: Some(video::FrameRateEnhancement::RifeDouble),
+            rife_model_path: Some(PathBuf::from(&rife)),
+            rife_preference: provider::Preference::Cpu,
+            segment_max_frames: Some(3),
+            ..Default::default()
+        };
+        let out = tmp.path().join("result.mp4");
+        let mut originals = Vec::new();
+        let mut samples = Vec::new();
+        let result = enhance_video_resumable_inspecting(
+            &rt,
+            &mut runner,
+            &ws,
+            &src,
+            &out,
+            &opts,
+            &rec,
+            |_| {},
+            |_, frame| originals.push(frame.data.clone()),
+            |frame| samples.push(frame.data.clone()),
+        )
+        .unwrap();
+        assert_eq!(result.frames_processed, 6);
+        assert_eq!(samples.len(), 12);
+        assert_eq!(originals.len(), 6);
+        assert!(originals.iter().eq(samples.iter().step_by(2)));
+        assert_eq!(samples[10], samples[11]);
+        assert_eq!(result.summary.encode.format, FrameFormat::rgb24(64, 48));
+        assert_eq!(
+            audio_stream_packet_sha256(&rt, &src, 0),
+            audio_stream_packet_sha256(&rt, &out, 0)
+        );
 
-    // Simulate an interrupted job with one verified segment. The first new
-    // frame must see the same left neighbour as in the uninterrupted run.
-    let id = "temporal_resume";
-    rec.job_id = Some(id.into());
-    let resumed = tmp.path().join("resumed.mp4");
-    let cancelled =
-        enhance_video_resumable(&rt, &mut runner, &ws, &src, &resumed, &opts, &rec, |p| {
-            if p.completed_segments >= 1 && p.stage == VideoStage::Enhancing {
-                cancel();
-            }
-        });
-    reset_cancel();
-    assert!(cancelled.is_err());
-    let dir = ws.job_dir(id).unwrap();
-    let mut saved = load_manifest(&dir, &opts.limits).unwrap();
-    assert_eq!(saved.completed_frames(), 3);
-    saved.state = VideoJobState::Running;
-    saved.recovery_eligible = true;
-    save_manifest_atomic(&dir, &saved, &opts.limits).unwrap();
-    let mut replay = Vec::new();
-    let result = enhance_video_resumable_inspecting(
-        &rt,
-        &mut runner,
-        &ws,
-        &src,
-        &resumed,
-        &opts,
-        &rec,
-        |_| {},
-        |_, _| {},
-        |frame| replay.push(frame.data.clone()),
-    )
-    .unwrap();
-    assert_eq!(result.frames_processed, 3);
-    assert_eq!(samples, replay);
+        // Recovery must preserve each model’s checkpoint and frame sequence.
+        let id = "video_resume";
+        rec.job_id = Some(id.into());
+        let resumed = tmp.path().join("resumed.mp4");
+        let cancelled =
+            enhance_video_resumable(&rt, &mut runner, &ws, &src, &resumed, &opts, &rec, |p| {
+                if p.completed_segments >= 1 && p.stage == VideoStage::Enhancing {
+                    cancel();
+                }
+            });
+        reset_cancel();
+        assert!(cancelled.is_err());
+        let dir = ws.job_dir(id).unwrap();
+        let mut saved = load_manifest(&dir, &opts.limits).unwrap();
+        assert_eq!(saved.completed_frames(), 3);
+        saved.state = VideoJobState::Running;
+        saved.recovery_eligible = true;
+        save_manifest_atomic(&dir, &saved, &opts.limits).unwrap();
+        let mut replay = Vec::new();
+        let result = enhance_video_resumable_inspecting(
+            &rt,
+            &mut runner,
+            &ws,
+            &src,
+            &resumed,
+            &opts,
+            &rec,
+            |_| {},
+            |_, _| {},
+            |frame| replay.push(frame.data.clone()),
+        )
+        .unwrap();
+        assert_eq!(result.frames_processed, 3);
+        assert_eq!(samples, replay);
+
+        // Saving inside the first segment must preserve the exact frame boundary.
+        use resoglide_core::control::{Command, Session, request};
+        let deferred = tmp.path().join("deferred.mp4");
+        rec.job_id = Some("short_video".into());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let session = Session::start(true, move |id, _| {
+            let _ = tx.send(id);
+        })
+        .unwrap();
+        let id = rx.recv().unwrap();
+        let saved =
+            enhance_video_resumable(&rt, &mut runner, &ws, &src, &deferred, &opts, &rec, |p| {
+                if p.stage == VideoStage::Enhancing && p.completed_frames == 2 {
+                    request(id, Command::Save);
+                }
+            });
+        drop(session);
+        assert!(matches!(saved, Err(VideoError::SavedForLater)));
+        assert!(!deferred.exists());
+        let dir = ws.job_dir("short_video").unwrap();
+        let manifest = load_manifest(&dir, &opts.limits).unwrap();
+        assert_eq!(manifest.model.model_id, models[i].0);
+        let (wrong, path) = &models[1 - i];
+        let mut other = still::Runner::with_preference(
+            models::load(path, models::find(wrong)).unwrap(),
+            provider::Preference::Cpu,
+        );
+        let error =
+            enhance_video_resumable(&rt, &mut other, &ws, &src, &deferred, &opts, &rec, |_| {})
+                .err()
+                .unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("does not match job manifest model"),
+            "{error}"
+        );
+        assert!(!deferred.exists());
+        replay.clear();
+        let result = enhance_video_resumable_inspecting(
+            &rt,
+            &mut runner,
+            &ws,
+            &src,
+            &deferred,
+            &opts,
+            &rec,
+            |_| {},
+            |_, _| {},
+            |frame| replay.push(frame.data.clone()),
+        )
+        .unwrap();
+        assert_eq!(result.frames_processed, 4);
+        assert_eq!(samples, replay);
+    }
 }
 
 #[test]
@@ -2134,7 +2195,7 @@ fn interpolation_combined_fp32_if_available() {
     let _serial = serial_lock();
     let (Ok(rt), Some((ort, model))) = (
         discover_runtime(&DiscoveryConfig::default()),
-        find_local_assets(),
+        video_assets(),
     ) else {
         eprintln!(
             "Skipping combined interpolation: FFmpeg or verified inference assets unavailable"
@@ -2151,7 +2212,7 @@ fn interpolation_combined_fp32_if_available() {
         ..Default::default()
     };
     let mut runner = still::Runner::with_preference(
-        models::load(&model, None).unwrap(),
+        models::load(&model, models::find("animevideov3")).unwrap(),
         provider::Preference::Cpu,
     );
     let rec = RecoveryOptions {
@@ -2186,12 +2247,11 @@ fn interpolation_combined_fp32_if_available() {
         audio_stream_packet_sha256(&rt, &out, 0)
     );
     eprintln!(
-        "Combined {} {:?} assembly={}ms checkpoint={} RSS={:?}",
+        "Combined {} {:?} assembly={}ms checkpoint={}",
         result.summary.provider,
         result.summary.metrics,
         result.assembly_ms,
-        result.peak_checkpoint_bytes,
-        peak_rss_mib()
+        result.peak_checkpoint_bytes
     );
 }
 
@@ -2275,11 +2335,8 @@ fn interpolation_bounded_stream_if_available() {
         Rational::new(60, 1).unwrap()
     );
     eprintln!(
-        "Bounded stream 120 -> 241 frames, {elapsed:?}, assembly={}ms segments={} checkpoint={} RSS={:?}",
-        result.assembly_ms,
-        result.segments_processed,
-        result.peak_checkpoint_bytes,
-        peak_rss_mib()
+        "Bounded stream 120 -> 241 frames, {elapsed:?}, assembly={}ms segments={} checkpoint={}",
+        result.assembly_ms, result.segments_processed, result.peak_checkpoint_bytes
     );
 }
 
@@ -2514,14 +2571,14 @@ fn automatic_codecs_with_real_fp32_and_interpolation_if_available() {
     reset_cancel();
     let (Ok(rt), Some((ort, model))) = (
         discover_runtime(&DiscoveryConfig::default()),
-        find_local_assets(),
+        video_assets(),
     ) else {
         eprintln!("Skipping automatic media with FP32: FFmpeg or inference assets unavailable");
         return;
     };
     still::init_runtime(&ort).unwrap();
     let mut runner = still::Runner::with_preference(
-        models::load(&model, None).unwrap(),
+        models::load(&model, models::find("animevideov3")).unwrap(),
         provider::Preference::Cpu,
     );
     let tmp = tempfile::tempdir().unwrap();
@@ -2716,8 +2773,8 @@ fn hd_720p_interpolation_preserves_full_duration_and_audio_on_cpu_and_auto() {
 // pre-encoder samples, so differences in video codecs cannot mask drift.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
-#[ignore = "requires FFmpeg, ORT_DYLIB_PATH, RESOGLIDE_REALBASICVSR and RESOGLIDE_RIFE"]
-fn realbasicvsr_coreml_matches_cpu() {
+#[ignore = "requires FFmpeg, ORT_DYLIB_PATH, RESOGLIDE_ANIMEVIDEO, RESOGLIDE_GENERAL_VIDEO and RESOGLIDE_RIFE"]
+fn video_upscalers_coreml_vs_cpu() {
     let _serial = serial_lock();
     reset_cancel();
     let asset = |name| PathBuf::from(std::env::var_os(name).expect("missing local test asset"));
@@ -2725,81 +2782,285 @@ fn realbasicvsr_coreml_matches_cpu() {
     let rt = discover_runtime(&DiscoveryConfig::default()).unwrap();
     let tmp = tempfile::tempdir().unwrap();
     let ws = VideoWorkspace::open_or_create(tmp.path().join("jobs")).unwrap();
-    for (w, h) in [(32, 24), (128, 96)] {
-        let src = generate_cfr_ntsc_fixture(&rt, tmp.path(), &format!("input-{w}.mp4"), w, h, 6);
-        let run = |preference, label| {
-            let mut runner = still::Runner::with_preference(
-                models::load(
-                    &asset("RESOGLIDE_REALBASICVSR"),
-                    models::find("realbasicvsr"),
-                )
-                .unwrap(),
-                preference,
-            );
-            let rec = RecoveryOptions {
-                interpolation: Some(video::FrameRateEnhancement::RifeDouble),
-                rife_model_path: Some(asset("RESOGLIDE_RIFE")),
-                rife_preference: preference,
-                segment_max_frames: Some(3),
-                ..Default::default()
-            };
-            let out = tmp.path().join(format!("{label}-{w}.mp4"));
-            let mut frames = Vec::new();
-            let result = enhance_video_resumable_inspecting(
-                &rt,
-                &mut runner,
-                &ws,
-                &src,
-                &out,
-                &VideoEnhanceOptions::default(),
-                &rec,
-                |_| {},
-                |_, _| {},
-                |frame| frames.push(frame.data.clone()),
-            )
-            .unwrap();
-            let summary = result.summary;
-            eprintln!(
-                "{w}x{h} {label} {} {:?} assembly={}ms",
-                summary.provider, summary.metrics, result.assembly_ms
-            );
-            assert_eq!(frames.len(), 12);
-            assert_eq!(summary.encode.format, FrameFormat::rgb24(w * 2, h * 2));
-            assert_eq!(
-                audio_stream_packet_sha256(&rt, &src, 0),
-                audio_stream_packet_sha256(&rt, &out, 0)
-            );
-            if preference != provider::Preference::Cpu {
-                assert!(summary.provider.contains("CoreMLExecutionProvider"));
-                assert!(!summary.provider.contains("fallback:"));
-            }
-            if w == 128 {
-                assert!(
-                    frames
-                        .iter()
-                        .step_by(2)
-                        .zip(frames.iter().step_by(2).skip(1))
-                        .all(|(a, b)| a != b)
+    for (id, env) in [
+        ("animevideov3", "RESOGLIDE_ANIMEVIDEO"),
+        ("general-x4v3", "RESOGLIDE_GENERAL_VIDEO"),
+    ] {
+        for (w, h) in [(32, 24), (128, 96)] {
+            let src =
+                generate_cfr_ntsc_fixture(&rt, tmp.path(), &format!("input-{id}-{w}.mp4"), w, h, 6);
+            let run = |preference, rife_preference, label| {
+                let mut runner = still::Runner::with_preference(
+                    models::load(&asset(env), models::find(id)).unwrap(),
+                    preference,
                 );
-                assert!(summary.metrics.warm_fps.is_some());
+                let rec = RecoveryOptions {
+                    interpolation: Some(video::FrameRateEnhancement::RifeDouble),
+                    rife_model_path: Some(asset("RESOGLIDE_RIFE")),
+                    rife_preference,
+                    segment_max_frames: Some(3),
+                    ..Default::default()
+                };
+                let out = tmp.path().join(format!("{id}-{label}-{w}.mp4"));
+                let mut frames = Vec::new();
+                let result = enhance_video_resumable_inspecting(
+                    &rt,
+                    &mut runner,
+                    &ws,
+                    &src,
+                    &out,
+                    &VideoEnhanceOptions::default(),
+                    &rec,
+                    |_| {},
+                    |_, _| {},
+                    |frame| frames.push(frame.data.clone()),
+                )
+                .unwrap();
+                let summary = result.summary;
+                eprintln!(
+                    "{w}x{h} {label} {} {:?} assembly={}ms",
+                    summary.provider, summary.metrics, result.assembly_ms
+                );
+                assert_eq!(frames.len(), 12);
+                assert_eq!(summary.encode.format, FrameFormat::rgb24(w * 2, h * 2));
+                assert_eq!(
+                    audio_stream_packet_sha256(&rt, &src, 0),
+                    audio_stream_packet_sha256(&rt, &out, 0)
+                );
+                if preference != provider::Preference::Cpu {
+                    assert!(summary.provider.contains("CoreMLExecutionProvider"));
+                    assert!(!summary.provider.contains("fallback:"));
+                }
+                if w == 128 {
+                    assert!(
+                        frames
+                            .iter()
+                            .step_by(2)
+                            .zip(frames.iter().step_by(2).skip(1))
+                            .all(|(a, b)| a != b)
+                    );
+                    assert!(summary.metrics.warm_fps.is_some());
+                }
+                frames
+            };
+            use provider::Preference::{Automatic, Cpu};
+            let cpu = run(Cpu, Cpu, "cpu");
+            let ml = run(Automatic, Automatic, "coreml");
+            let mixed = run(Cpu, Automatic, "rife-coreml");
+            // Keep the per-stage peak check on equal inputs. Motion estimation
+            // can amplify a one-level input difference on an interpolated edge.
+            for (label, frames) in [("combined", ml), ("rife", mixed)] {
+                let mut peak = 0;
+                let mut aligned_peak = 0;
+                let mut worst_rms = 0f64;
+                for (i, (a, b)) in cpu.iter().zip(frames).enumerate() {
+                    assert_eq!(a.len(), b.len());
+                    let mut squared = 0u64;
+                    for (x, y) in a.iter().zip(b) {
+                        let delta = x.abs_diff(y);
+                        if i % 2 == 0 || label == "rife" {
+                            aligned_peak = aligned_peak.max(delta);
+                        }
+                        peak = peak.max(delta);
+                        squared += u64::from(delta).pow(2);
+                    }
+                    worst_rms = worst_rms.max((squared as f64 / a.len() as f64).sqrt());
+                }
+                eprintln!(
+                    "{id} {w} {label} peak {peak}, matched input peak {aligned_peak}, worst RMS {worst_rms}"
+                );
+                assert!(aligned_peak <= 2 && worst_rms <= 0.5);
             }
-            frames
-        };
-        let cpu = run(provider::Preference::Cpu, "cpu");
-        let ml = run(provider::Preference::Automatic, "coreml");
-        let mut peak = 0;
-        let mut worst_rms = 0f64;
-        for (a, b) in cpu.iter().zip(&ml) {
-            assert_eq!(a.len(), b.len());
-            let mut squared = 0u64;
-            for (x, y) in a.iter().zip(b) {
-                let delta = x.abs_diff(*y);
-                peak = peak.max(delta);
-                squared += u64::from(delta).pow(2);
-            }
-            worst_rms = worst_rms.max((squared as f64 / a.len() as f64).sqrt());
         }
-        eprintln!("Max RGB delta {peak}, worst frame RMS {worst_rms}");
-        assert!(peak <= 2 && worst_rms <= 0.5);
     }
+}
+
+#[test]
+fn save_for_later_flushes_short_segment_and_restarts_assembly() {
+    use resoglide_core::control::{Command, Session, request};
+    let _serial = serial_lock();
+    reset_cancel();
+    let Ok(rt) = discover_runtime(&DiscoveryConfig::default()) else {
+        eprintln!("Skipping save for later: FFmpeg unavailable");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = VideoWorkspace::open_or_create(tmp.path().join("work")).unwrap();
+    let src = generate_cfr_ntsc_fixture(&rt, tmp.path(), "resume.mp4", 320, 192, 18);
+    let out = tmp.path().join("continued.mp4");
+    let opts = VideoEnhanceOptions::default();
+    let rec = RecoveryOptions {
+        job_id: Some("suspend".into()),
+        interpolation: Some(video::FrameRateEnhancement::Double),
+        ..Default::default()
+    };
+    for (stage, frames) in [(VideoStage::Enhancing, 4), (VideoStage::Assembling, 18)] {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let session = Session::start(true, move |id, state| {
+            let _ = tx.send((id, state));
+        })
+        .unwrap();
+        let (id, _) = rx.recv().unwrap();
+        let mut controller = None;
+        let mut events = Some(rx);
+        let result = run_checkpointed_pipeline(
+            &rt,
+            &ws,
+            &src,
+            &out,
+            &mut IdentityProcessor,
+            &opts,
+            &rec,
+            |p| {
+                if p.stage == stage && p.completed_frames == 4 && controller.is_none() {
+                    assert!(request(id, Command::Pause));
+                    let events = events.take().unwrap();
+                    controller = Some(std::thread::spawn(move || {
+                        for label in ["pausing", "paused"] {
+                            assert_eq!(
+                                events
+                                    .recv_timeout(std::time::Duration::from_secs(5))
+                                    .unwrap()
+                                    .1,
+                                label
+                            );
+                        }
+                        assert!(request(id, Command::Save));
+                        events
+                    }));
+                }
+            },
+        );
+        assert!(
+            matches!(result, Err(VideoError::SavedForLater)),
+            "{result:?}"
+        );
+        let _events = controller.unwrap().join().unwrap();
+        drop(session);
+        assert!(!out.exists());
+        let manifest =
+            load_manifest(&ws.job_dir("suspend").unwrap(), &VideoLimits::default()).unwrap();
+        assert_eq!(manifest.state, VideoJobState::Resumable);
+        assert_eq!(manifest.completed_frames(), frames);
+        assert_eq!(manifest.workspace.encoding_complete, frames == 18);
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let session = Session::start(true, move |id, state| {
+        let _ = tx.send((id, state));
+    })
+    .unwrap();
+    let (id, _) = rx.recv().unwrap();
+    let resume = std::thread::spawn(move || {
+        for expected in ["pausing", "paused"] {
+            assert_eq!(rx.recv().unwrap().1, expected);
+        }
+        assert!(request(id, Command::Resume));
+    });
+    let resumed = run_checkpointed_pipeline(
+        &rt,
+        &ws,
+        &src,
+        &out,
+        &mut IdentityProcessor,
+        &opts,
+        &rec,
+        |p| {
+            if p.stage == VideoStage::Assembling && p.completed_frames == 4 {
+                assert!(request(id, Command::Pause));
+            }
+        },
+    )
+    .unwrap();
+    drop(session);
+    resume.join().unwrap();
+    assert_eq!(resumed.frames_reused, 18);
+    assert_eq!(resumed.encode.frames_encoded, 36);
+    assert_eq!(
+        audio_stream_packet_sha256(&rt, &src, 0),
+        audio_stream_packet_sha256(&rt, &out, 0)
+    );
+}
+
+#[test]
+#[ignore = "requires FFmpeg, ORT_DYLIB_PATH and RESOGLIDE_ANIMEVIDEO"]
+fn pause_during_first_video_tile_then_save_whole_frame() {
+    use resoglide_core::control::{Command, Session, request};
+    let _serial = serial_lock();
+    reset_cancel();
+    let asset = |key| PathBuf::from(std::env::var_os(key).unwrap());
+    still::init_runtime(&asset("ORT_DYLIB_PATH")).unwrap();
+    let rt = match discover_runtime(&DiscoveryConfig::default()) {
+        Ok(rt) => rt,
+        Err(VideoError::RuntimeMissing(reason)) => {
+            eprintln!("Skipping tile pause test without FFmpeg: {reason}");
+            return;
+        }
+        Err(err) => panic!("Cannot inspect video runtime: {err}"),
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = VideoWorkspace::open_or_create(tmp.path().join("jobs")).unwrap();
+    let src = generate_cfr_ntsc_fixture(&rt, tmp.path(), "tile.mp4", 1200, 96, 3);
+    let out = tmp.path().join("result.mp4");
+    let opts = VideoEnhanceOptions {
+        scale: 2,
+        ..Default::default()
+    };
+    let rec = RecoveryOptions {
+        job_id: Some("tiles".into()),
+        ..Default::default()
+    };
+    let mut runner = still::Runner::with_preference(
+        models::load(&asset("RESOGLIDE_ANIMEVIDEO"), models::find("animevideov3")).unwrap(),
+        provider::Preference::Automatic,
+    );
+    let (tx, rx) = std::sync::mpsc::channel();
+    let session = Session::start(true, move |id, state| {
+        let _ = tx.send((id, state));
+    })
+    .unwrap();
+    let (id, _) = rx.recv().unwrap();
+    let controller = std::thread::spawn(move || {
+        for (action, state) in [(Command::Resume, "running"), (Command::Save, "saving")] {
+            for expected in ["pausing", "paused"] {
+                assert_eq!(rx.recv().unwrap().1, expected);
+            }
+            assert!(request(id, action));
+            assert_eq!(rx.recv().unwrap().1, state);
+        }
+    });
+    let mut events = vec![];
+    let result = enhance_video_resumable(&rt, &mut runner, &ws, &src, &out, &opts, &rec, |p| {
+        if p.stage == VideoStage::Enhancing {
+            events.push((
+                p.completed_frames,
+                p.frame_tiles_done,
+                p.progress_fraction.unwrap(),
+            ));
+            if matches!(p.frame_tiles_done, 1 | 2) {
+                assert!(request(id, Command::Pause));
+            }
+            if events.len() == 1 {
+                eprintln!("Video tile provider: {}", p.provider);
+            }
+        }
+    });
+    drop(session);
+    controller.join().unwrap();
+    assert!(
+        matches!(result, Err(VideoError::SavedForLater)),
+        "{result:?}"
+    );
+    assert_eq!(
+        events,
+        [
+            (0, 1, 1. / 9.),
+            (0, 2, 2. / 9.),
+            (0, 3, 1. / 3.),
+            (1, 0, 1. / 3.)
+        ]
+    );
+    assert!(!out.exists());
+    let saved = load_manifest(&ws.job_dir("tiles").unwrap(), &opts.limits).unwrap();
+    assert_eq!(saved.completed_frames(), 1);
+    assert_eq!(saved.state, VideoJobState::Resumable);
 }

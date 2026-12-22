@@ -23,14 +23,17 @@ enum Mode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Shape {
     Tile,
-    Triplet,
+    Video { width: usize, height: usize },
     Rife { width: usize, height: usize },
 }
 
 impl Shape {
+    pub(crate) fn is_video(self) -> bool {
+        matches!(self, Self::Video { .. })
+    }
     pub(super) fn dims(self) -> [usize; 4] {
         match self {
-            Self::Triplet => [3, 3, 160, 160],
+            Self::Video { width, height } => [1, 3, height, width],
             Self::Tile => [
                 1,
                 3,
@@ -81,11 +84,7 @@ fn close(shape: Shape, reference: &[u8], pixels: &[u8]) -> bool {
     }
     // Bound per-channel changes more tightly in motion, where errors
     // can be visible as flicker even on a small region.
-    let (peak, weight) = if shape == Shape::Triplet {
-        (1, 16)
-    } else {
-        (2, 4)
-    };
+    let (peak, weight) = if shape.is_video() { (1, 16) } else { (2, 4) };
     let mut squared = 0u64;
     for (&a, &b) in reference.iter().zip(pixels) {
         let delta = u64::from(a.abs_diff(b));
@@ -103,7 +102,7 @@ fn latency(mut samples: [Duration; 3]) -> Option<Duration> {
     (!min.is_zero() && max <= min.saturating_add(min / 4)).then_some(median)
 }
 
-fn faster(reference: Duration, candidate: Duration) -> bool {
+pub(crate) fn faster(reference: Duration, candidate: Duration) -> bool {
     candidate.as_nanos() * 10 <= reference.as_nanos() * 9
 }
 
@@ -173,7 +172,7 @@ pub(crate) fn verify_engine(
     let mode = match config {
         Config::TensorRt { fp16: true, .. } => Mode::Fp16,
         Config::TensorRt { .. } => Mode::TensorRt,
-        Config::Cuda { tf32: true, .. } if shape == Shape::Triplet => Mode::Tf32,
+        Config::Cuda { tf32: true, .. } if shape.is_video() => Mode::Tf32,
         _ if plan.video_tuned => Mode::Tuned,
         _ => return Ok(None),
     };
@@ -221,7 +220,7 @@ fn choose(
                 .zip(&trial.outputs)
                 .all(|(a, b)| close(shape, a, b))
         {
-            let pixels = (shape == Shape::Triplet || matches!(mode, Mode::TensorRt | Mode::Fp16))
+            let pixels = (shape.is_video() || matches!(mode, Mode::TensorRt | Mode::Fp16))
                 .then(|| Decision::digest(&trial));
             best = (
                 Decision {
@@ -239,7 +238,7 @@ fn choose(
 
 // Local patterns only. Vary edges, fine texture and gradients, with horizontal
 // motion and a distinct phase for each interpolation sample.
-fn fill_sample(shape: Shape, sample: usize, input: &mut [f32]) {
+pub(crate) fn fill_sample(shape: Shape, sample: usize, input: &mut [f32]) {
     let [_, channels, h, w] = shape.dims();
     for (c, plane) in input.chunks_exact_mut(w * h).enumerate() {
         if c == 6 && channels == 7 {
@@ -248,15 +247,8 @@ fn fill_sample(shape: Shape, sample: usize, input: &mut [f32]) {
         }
         for (y, row) in plane.chunks_exact_mut(w).enumerate() {
             for (x, p) in row.iter_mut().enumerate() {
-                let frame = c / 3;
-                let x = x.saturating_sub(frame * (sample + 2));
-                let y = if shape == Shape::Triplet && sample == 1 {
-                    y.saturating_sub(frame * 2)
-                } else {
-                    y
-                };
                 let value = match (c % 3 + sample) % 3 {
-                    0 => x * 255 / (w - 1),
+                    0 => x * 255 / (w - 1).max(1),
                     1 => ((x / (sample + 1) + y / 5) % 2) * 255,
                     _ => (x * 13 + y * 7 + (x ^ y) * 3) % 256,
                 };
@@ -324,7 +316,10 @@ fn benchmark(
         let (actual, values) = result[0].try_extract_tensor::<f32>()?;
         let elapsed = start.elapsed();
         checkpoint()?;
-        if !valid_rgb(actual, values, w * scale, h * scale) {
+        let mut video = Vec::new();
+        if shape.is_video() {
+            crate::srvgg::unpack(actual, values, &input, w, h, &mut video)?;
+        } else if !valid_rgb(actual, values, w * scale, h * scale) {
             return Err("Invalid precision sample".into());
         }
         if step == 0 {
@@ -341,6 +336,10 @@ fn benchmark(
             }
         } else {
             samples[step - 1] = elapsed;
+            if shape.is_video() {
+                outputs.push(video);
+                continue;
+            }
             outputs.push(
                 values
                     .iter()
@@ -436,7 +435,7 @@ impl Key {
             Config::DirectMl { fixed: true, .. }
             | Config::MiGraphX { fixed: true, .. }
             | Config::OpenVino { fixed: true, .. }
-                if shape == Shape::Triplet =>
+                if shape.is_video() =>
             {
                 Adapter::Native(config)
             }
@@ -527,7 +526,7 @@ pub(crate) fn reject(model: &models::Verified, config: Config, shape: Shape, _re
     if !matches!(
         config,
         Config::TensorRt { .. } | Config::Cuda { tf32: true, .. }
-    ) && shape != Shape::Triplet
+    ) && !shape.is_video()
     {
         return;
     }
@@ -550,6 +549,10 @@ pub(crate) fn reject(model: &models::Verified, config: Config, shape: Shape, _re
 
 #[cfg(test)]
 mod tests {
+    const VIDEO: Shape = Shape::Video {
+        width: 160,
+        height: 96,
+    };
     use super::*;
     use Mode::*;
     fn gpu(cc: (u32, u32), mib: u64) -> NvidiaGpu {
@@ -834,10 +837,10 @@ mod tests {
             &std::env::var_os("ORT_DYLIB_PATH").unwrap(),
         ))
         .unwrap();
-        if let Some(path) = std::env::var_os("RESOGLIDE_REALBASICVSR") {
+        if let Some(path) = std::env::var_os("RESOGLIDE_ANIMEVIDEO") {
             let model =
-                models::load(std::path::Path::new(&path), models::find("realbasicvsr")).unwrap();
-            let result = measure(&model, Config::Cpu, Shape::Triplet, Full);
+                models::load(std::path::Path::new(&path), models::find("animevideov3")).unwrap();
+            let result = measure(&model, Config::Cpu, VIDEO, Full);
             assert_eq!(
                 result.err().unwrap().to_string(),
                 "Accelerator not used for precision sample"
@@ -899,24 +902,16 @@ mod tests {
     }
 
     #[test]
-    fn triplet_profiles_preserve_frame_order_and_gpu_limits() {
-        assert_eq!(Shape::Triplet.profile(), "3x3x160x160");
-        let frame = 3 * 160 * 160;
-        let mut rgb = vec![f32::NAN; frame * 3];
-        for i in 0..3 {
-            fill_sample(Shape::Triplet, i, &mut rgb);
-            assert!(rgb.iter().all(|v| (0.0..=1.0).contains(v)));
-            assert_ne!(&rgb[..frame], &rgb[frame..2 * frame]);
-            assert_ne!(&rgb[frame..2 * frame], &rgb[2 * frame..]);
-        }
+    fn video_profiles_preserve_shape_and_gpu_limits() {
+        assert_eq!(VIDEO.profile(), "1x3x96x160");
+        let mut rgb = vec![f32::NAN; 3 * 160 * 96];
+        fill_sample(VIDEO, 0, &mut rgb);
+        assert!(rgb.iter().all(|v| (0.0..=1.0).contains(v)));
         assert_eq!(
-            candidates(&gpu((8, 9), 8192), true, Shape::Triplet),
+            candidates(&gpu((8, 9), 8192), true, VIDEO),
             [Full, Tf32, TensorRt, Fp16]
         );
-        assert_eq!(
-            candidates(&gpu((8, 9), 4096), true, Shape::Triplet),
-            [Full, Tf32]
-        );
+        assert_eq!(candidates(&gpu((8, 9), 4096), true, VIDEO), [Full, Tf32]);
         let mut plan = Plan::new(
             Config::TensorRt {
                 device: 0,
@@ -925,7 +920,7 @@ mod tests {
             },
             String::new(),
         );
-        select_mode(&mut plan, Fp16, Shape::Triplet);
+        select_mode(&mut plan, Fp16, VIDEO);
         assert!(matches!(
             plan.fallbacks[0],
             Config::Cuda {
@@ -937,7 +932,7 @@ mod tests {
     }
 
     #[test]
-    fn triplet_video_profiles_require_the_selected_gpu_and_retry_defaults() {
+    fn compact_video_profiles_require_the_selected_gpu_and_retry_defaults() {
         let providers = [
             (
                 Config::DirectMl {
@@ -971,7 +966,7 @@ mod tests {
                 "CPUExecutionProvider + CUDAExecutionProvider"
             ));
             let mut plan = Plan::new(config, String::new());
-            select_mode(&mut plan, Tuned, Shape::Triplet);
+            select_mode(&mut plan, Tuned, VIDEO);
             assert!(plan.video_tuned);
             assert!(plan.retry("execution", "failed").is_some());
             assert!(!plan.video_tuned);
@@ -984,7 +979,7 @@ mod tests {
         let _guard = crate::CANCEL_LOCK.lock().unwrap();
         crate::reset();
         for (changed, delta, expected) in [(6, 1, Tuned), (7, 1, Full), (1, 2, Full)] {
-            let decision = choose(Shape::Triplet, &[Full, Tuned], |mode| {
+            let decision = choose(VIDEO, &[Full, Tuned], |mode| {
                 let mut t = trial(if mode == Full { 100 } else { 70 }, 80)?;
                 if mode == Tuned {
                     t.outputs[1][..changed].fill(80 + delta);
@@ -997,9 +992,9 @@ mod tests {
     }
 
     #[test]
-    fn native_video_probes_are_scoped_to_fixed_triplets_and_provider() {
+    fn native_video_probes_are_scoped_to_fixed_video_and_provider() {
         let model = models::Verified {
-            spec: models::find("realbasicvsr").unwrap(),
+            spec: models::find("animevideov3").unwrap(),
             bytes: vec![],
         };
         let gpu = Config::DirectMl {
@@ -1009,8 +1004,8 @@ mod tests {
         };
         let mut plan = Plan::new(gpu, String::new());
         assert!(prepare(&model, &mut plan, Shape::Tile, true).is_none());
-        assert!(prepare(&model, &mut plan, Shape::Triplet, false).is_none());
-        let probe = prepare(&model, &mut plan, Shape::Triplet, true).unwrap();
+        assert!(prepare(&model, &mut plan, VIDEO, false).is_none());
+        let probe = prepare(&model, &mut plan, VIDEO, true).unwrap();
         assert_eq!(probe.modes, [Full, Tuned]);
         assert!(
             Some(probe.key)
@@ -1021,10 +1016,10 @@ mod tests {
                         fixed: true,
                         vram_mib: 8192
                     },
-                    Shape::Triplet
+                    VIDEO
                 )
         );
-        assert!(Key::new(&model, Config::Cpu, Shape::Triplet).is_none());
-        assert!(Key::new(&model, Config::CoreMl { fixed: true }, Shape::Triplet).is_none());
+        assert!(Key::new(&model, Config::Cpu, VIDEO).is_none());
+        assert!(Key::new(&model, Config::CoreMl { fixed: true }, VIDEO).is_none());
     }
 }

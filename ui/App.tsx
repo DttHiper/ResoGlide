@@ -5,11 +5,14 @@ import { Updates } from "./Updates";
 import { VideoOptions } from "./Video";
 import {
 	initialVideo,
+	frameProgress,
 	type Codecs,
 	type Clip,
 	type Job,
 	compatible,
 	videoModelsReady,
+	videoModes,
+	type VideoModel,
 	stage,
 	clock,
 } from "./videoPlan";
@@ -18,6 +21,12 @@ import { Resolution, EncodingOptions } from "./Output";
 import { Advanced } from "./Advanced";
 import { resourceError } from "./resources";
 import { History } from "./History";
+import {
+	MediaControls,
+	controlStatus,
+	type Control,
+	type ControlState,
+} from "./MediaControls";
 import { Batch } from "./Batch";
 import {
 	defaults,
@@ -114,6 +123,7 @@ export default function App() {
 		h: number;
 		codecs: Codecs;
 	}>();
+	const [tile, setTile] = useState<ReturnType<typeof frameProgress>>();
 	const [step, setStep] = useState("Inspecting");
 	const [elapsed, setElapsed] = useState(0);
 	const [before, setBefore] = useState("");
@@ -131,6 +141,14 @@ export default function App() {
 	const [compact, setCompact] = useState(true);
 	const [remaining, setRemaining] = useState(0);
 	const started = useRef(0);
+	const pausedAt = useRef<number | null>(null);
+	const [control, setControl] = useState<Control>();
+	const [deferred, setDeferred] = useState(false);
+	const paused = control?.state === "paused";
+	const status =
+		control?.state === "saving" && tile && tile.tiles < tile.tileCount
+			? t("Finishing the current frame…", "Geçerli kare tamamlanıyor…")
+			: controlStatus(control, t);
 	const [encoding, setEncoding] = useState(false);
 	const [photoScale, setPhotoScale] = useState(2);
 	const [videoScale, setVideoScale] = useState(2);
@@ -169,8 +187,9 @@ export default function App() {
 	);
 	const [managing, setManaging] = useState(false);
 	const current = models.find((m) => m.selected);
-	const vsr = models.find((m) => m.id === "realbasicvsr");
-	const activeModel = video ? vsr : current;
+	const [videoModel, setVideoModel] = useState<VideoModel>(videoModes[0].id);
+	const upscaler = models.find((m) => m.id === videoModel);
+	const activeModel = video ? upscaler : current;
 	const rifeReady = models.some((m) => m.id === "rife" && m.status === "ready");
 	const [processor, setProcessor] = useState<Processor>("auto");
 	const [hardware, setHardware] = useState<HardwareStatus>();
@@ -210,6 +229,7 @@ export default function App() {
 	useEffect(() => () => URL.revokeObjectURL(before), [before]);
 	useEffect(() => () => URL.revokeObjectURL(after), [after]);
 	function clear() {
+		setDeferred(false);
 		setAfter("");
 		setResult(undefined);
 		setSaved("");
@@ -219,6 +239,7 @@ export default function App() {
 	async function perform(next: Phase, run: () => Promise<void>) {
 		if (running.current) return;
 		running.current = true;
+		setDeferred(false);
 		started.current = performance.now();
 		setRemaining(0);
 		if (next !== "opening") setEncoding(false);
@@ -234,6 +255,9 @@ export default function App() {
 			setDetails(true);
 		} finally {
 			running.current = false;
+			pausedAt.current = null;
+			setControl(undefined);
+			setTile(undefined);
 			setPhase("idle");
 		}
 	}
@@ -332,10 +356,25 @@ export default function App() {
 	openRef.current = open;
 	useEffect(() => {
 		const events = [
-			listen<[string, number, number | null, number | null, string]>(
+			listen<[number, ControlState | "ended"]>(
+				"media-control",
+				({ payload: [id, state] }) => {
+					if (!running.current) return;
+					if (state === "paused") pausedAt.current = performance.now();
+					else if (pausedAt.current !== null) {
+						started.current += performance.now() - pausedAt.current;
+						pausedAt.current = null;
+					}
+					setControl(state === "ended" ? undefined : { id, state });
+				},
+			),
+			listen<
+				[string, number, number | null, number | null, string, number, number]
+			>(
 				"video-progress",
-				({ payload: [s, n, m, eta, p] }) => {
+				({ payload: [s, n, m, eta, p, tiles, tileCount] }) => {
 					setStep(s);
+					setTile(frameProgress(s, n, m, tiles, tileCount));
 					setRemaining(eta && n >= 3 ? Math.ceil(eta) : 0);
 					setProgress([n, m ?? 0, p === "deterministic" ? "" : p]);
 				},
@@ -386,7 +425,7 @@ export default function App() {
 	const ready =
 		video &&
 		compatible(video, plan, format, targetW, targetH) &&
-		videoModelsReady(plan, vsr?.status === "ready", rifeReady) &&
+		videoModelsReady(plan, upscaler?.status === "ready", rifeReady) &&
 		(!plan.spatial ||
 			(valid &&
 				Math.max(info.w, info.h) * scale <= 7680 &&
@@ -395,13 +434,13 @@ export default function App() {
 					Math.round((width * info.h) / info.w) === height ||
 					Math.round((height * info.w) / info.h) === width)));
 	useEffect(() => {
-		if (!video || phase !== "processing") return;
+		if (!video || phase !== "processing" || paused) return;
 		const timer = setInterval(
 			() => setElapsed((performance.now() - started.current) / 1000),
 			500,
 		);
 		return () => clearInterval(timer);
-	}, [video, phase]);
+	}, [video, phase, paused]);
 	function runVideo(resume?: string) {
 		void perform("processing", async () => {
 			clear();
@@ -410,13 +449,17 @@ export default function App() {
 			setElapsed(0);
 			setStep("Inspecting");
 			try {
-				const out = await invoke<{
-					provider: string;
-					codecs: Codecs;
-					path: string;
-					w: number;
-					h: number;
-				} | null>("process_video", {
+				const out = await invoke<
+					| {
+							provider: string;
+							codecs: Codecs;
+							path: string;
+							w: number;
+							h: number;
+					  }
+					| { checkpoint: true }
+					| null
+				>("process_video", {
 					settings: {
 						...axes,
 						...encodingOptions,
@@ -426,11 +469,15 @@ export default function App() {
 						format,
 						compact,
 						denoise: 0,
-						model: plan.spatial ? "realbasicvsr" : "rife",
+						model: plan.spatial ? videoModel : "rife",
 					},
 					plan: { ...plan, resume },
 				});
-				if (out) {
+				if (out && "checkpoint" in out) {
+					setDeferred(true);
+					setProgress([0, 0, ""]);
+					setPanel(true);
+				} else if (out) {
 					setSaved(out.path);
 					setResult(out);
 					setAfter(`${convertFileSrc("after", "clip")}?${Date.now()}`);
@@ -480,6 +527,25 @@ export default function App() {
 			}
 		});
 	}
+	const canDefer =
+		!!video &&
+		phase === "processing" &&
+		step !== "Finalizing" &&
+		step !== "Completed";
+	const controls =
+		control &&
+		phase !== "cancelling" &&
+		(!video || phase !== "processing" || canDefer) ? (
+			<MediaControls
+				control={control}
+				video={canDefer}
+				t={t}
+				onError={(message) => {
+					setError(message);
+					setDetails(true);
+				}}
+			/>
+		) : null;
 	const state = {
 		batch: "",
 		opening: t("Reading media", "Dosya okunuyor"),
@@ -493,29 +559,34 @@ export default function App() {
 		cancelling: t("Cancelling", "İptal ediliyor"),
 		idle: error
 			? t("Stopped", "Durdu")
-			: saved
-				? t("Export verified", "Kayıt doğrulandı")
-				: after
-					? t("Ready to export", "Kayda hazır")
-					: t("Ready", "Hazır"),
+			: deferred
+				? t("Checkpoint saved", "Kontrol noktası kaydedildi")
+				: saved
+					? t("Export verified", "Kayıt doğrulandı")
+					: after
+						? t("Ready to export", "Kayda hazır")
+						: t("Ready", "Hazır"),
 	}[phase];
 	const action =
 		phase === "processing" ||
 		phase === "opening" ||
 		phase === "saving" ||
 		phase === "cancelling" ? (
-			<button
-				type="button"
-				className="action"
-				disabled={phase === "cancelling"}
-				onClick={() => {
-					setPhase("cancelling");
-					void invoke("cancel").catch((e) => setError(String(e)));
-				}}
-			>
-				<Square />
-				{t("Cancel", "İptal")}
-			</button>
+			<div className={controls ? "job-controls" : undefined}>
+				{controls}
+				<button
+					type="button"
+					className={controls ? "stop-job" : "action"}
+					disabled={phase === "cancelling" || control?.state === "saving"}
+					onClick={() => {
+						setPhase("cancelling");
+						void invoke("cancel").catch((e) => setError(String(e)));
+					}}
+				>
+					<Square />
+					{t("Cancel", "İptal")}
+				</button>
+			</div>
 		) : (
 			<button
 				type="button"
@@ -659,6 +730,8 @@ export default function App() {
 			{batch ? (
 				<Batch
 					q={queue}
+					controls={controls}
+					status={status}
 					models={models}
 					hardware={hardware}
 					t={t}
@@ -720,7 +793,7 @@ export default function App() {
 							<SlidersHorizontal />
 							{settings}
 						</h2>
-						<fieldset key={before} disabled={busy}>
+						<fieldset key={deferred ? "deferred" : before} disabled={busy}>
 							{video && (
 								<>
 									{jobs.map((j) => (
@@ -730,7 +803,8 @@ export default function App() {
 												{t("frames", "kare")}
 											</b>
 											<small>
-												{j.model} · {j.path}
+												{j.resume && <>{j.model} · </>}
+												{j.path}
 											</small>
 											{!j.resume && (
 												<small>
@@ -802,26 +876,77 @@ export default function App() {
 							)}
 							{(!video || plan.spatial) && (
 								<>
-									<button
-										className="model"
-										type="button"
-										aria-haspopup="dialog"
-										title={t("Manage models", "Modelleri yönet")}
-										onClick={() => setManaging(true)}
-									>
-										<Layers />
-										<span>
-											<b>{video ? "RealBasicVSR" : "Real-ESRGAN"}</b>
-											<small>
-												{video
-													? t("Video upscaling", "Video büyütme")
-													: current?.name}{" "}
-												{activeModel?.status !== "ready" &&
-													t("· Manage models", "· Modelleri yönet")}
-											</small>
-										</span>
-										<ChevronRight className="push" />
-									</button>
+									{video ? (
+										<fieldset className="video-modes">
+											<legend>{t("Upscaling mode", "Büyütme modu")}</legend>
+											{videoModes.map((mode) => (
+												<label
+													className="video-mode"
+													key={mode.id}
+													htmlFor={mode.id}
+												>
+													<input
+														type="radio"
+														id={mode.id}
+														name="video-model"
+														value={mode.id}
+														checked={videoModel === mode.id}
+														onChange={() => {
+															setVideoModel(mode.id);
+															clear();
+														}}
+													/>
+													<span className="video-mode-name">
+														{t(mode.en, mode.tr)} <small>{mode.name}</small>
+													</span>
+												</label>
+											))}
+											<button
+												className="model video-library"
+												type="button"
+												aria-haspopup="dialog"
+												onClick={() => setManaging(true)}
+											>
+												<Layers />
+												<span>
+													{t("Manage models", "Modelleri yönet")}
+													{upscaler?.status !== "ready" && (
+														<small role="status">
+															{upscaler?.status === "invalid"
+																? t(
+																		"Verification failed",
+																		"Doğrulama başarısız",
+																	)
+																: t(
+																		"Selected model not installed",
+																		"Seçili model kurulu değil",
+																	)}
+														</small>
+													)}
+												</span>
+												<ChevronRight className="push" />
+											</button>
+										</fieldset>
+									) : (
+										<button
+											className="model"
+											type="button"
+											aria-haspopup="dialog"
+											title={t("Manage models", "Modelleri yönet")}
+											onClick={() => setManaging(true)}
+										>
+											<Layers />
+											<span>
+												<b>Real-ESRGAN</b>
+												<small>
+													{current?.name}{" "}
+													{activeModel?.status !== "ready" &&
+														t("· Manage models", "· Modelleri yönet")}
+												</small>
+											</span>
+											<ChevronRight className="push" />
+										</button>
+									)}
 									<div className="scale">
 										<b>{t("Scale", "Ölçek")}</b>
 										<div>
@@ -1140,7 +1265,9 @@ export default function App() {
 							<ChevronUp
 								style={{ transform: details ? "rotate(180deg)" : "" }}
 							/>
-							<span role="status">{state}</span>
+							<span role="status">
+								{status && phase !== "cancelling" ? status : state}
+							</span>
 							{video && busy && total === 0 && done > 0 && (
 								<span>
 									{done} {t("frames", "kare")}
@@ -1155,7 +1282,7 @@ export default function App() {
 											{info.delays.length}
 										</span>
 									)}
-									{done}/{total}
+									{video && t("Frames", "Kareler")} {done}/{total}
 									{busy && remaining > 0 && (
 										<span>
 											≈ {remaining} {t("s left", "sn kaldı")}
@@ -1170,9 +1297,22 @@ export default function App() {
 													: t("Tiles processed", "İşlenen parçalar")
 										}
 										max={total}
-										value={done}
+										value={tile?.value ?? done}
 									/>
 								</>
+							)}
+							{tile && (
+								<span className="frame-tiles">
+									{t("Tile", "Parça")} {tile.tiles}/{tile.tileCount}
+									<progress
+										aria-label={t(
+											"Tiles in current frame",
+											"Geçerli karedeki parçalar",
+										)}
+										max={tile.tileCount}
+										value={tile.tiles}
+									/>
+								</span>
 							)}
 							{!error && saved && <Check />}
 							{provider && !details && (

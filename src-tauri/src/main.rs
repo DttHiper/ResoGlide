@@ -15,6 +15,7 @@ mod video;
 
 use resoglide_core::{
     animation::{self, Input},
+    control::{self, ActiveTimer},
     still,
 };
 use serde::Serialize;
@@ -129,6 +130,7 @@ async fn open_image(
             return video::open(app, ws, paths.into_iter().next().unwrap())
                 .map(|v| Some(Opened::Single(v)));
         }
+        let _session = media_session(app, false)?;
         if batch || paths.len() != 1 {
             return queue::add(app, paths, initial).map(|q| Some(Opened::Batch(q)));
         }
@@ -255,7 +257,8 @@ async fn enhance(app: AppHandle, mut settings: queue::Settings) -> Reply<String>
         ws.output = None;
         ws.record = None;
         let start = history::now();
-        let timer = std::time::Instant::now();
+        let _session = media_session(app, false)?;
+        let timer = ActiveTimer::now();
         let (w, h, frames, gif) = match input {
             Input::Still(img) => (img.width(), img.height(), 0, false),
             Input::Animation(c) => (c.w, c.h, c.delays.len() as u32, c.gif),
@@ -271,7 +274,10 @@ async fn enhance(app: AppHandle, mut settings: queue::Settings) -> Reply<String>
             let suffix = settings.suffix(size);
             let library = library::Library::new(app)?;
             let _lease = library.lease()?;
-            let cached = ws.runner.take();
+            let cached = ws
+                .runner
+                .take()
+                .or_else(|| library::Warmup::take(app, resoglide_core::models::ModelKind::Upscale));
             assets::init(app)?;
             let report = |done: u32, total: u32, status: &str| {
                 let _ = app.emit("tiles", (done, total, status));
@@ -319,6 +325,25 @@ fn outcome<T>(result: &Reply<T>) -> queue::State {
     }
 }
 
+fn media_session(app: &AppHandle, video: bool) -> Reply<control::Session> {
+    let app = app.clone();
+    control::Session::start(video, move |id, state| {
+        let _ = app.emit("media-control", (id, state));
+    })
+    .ok_or_else(|| "model_busy:".to_owned())
+}
+
+#[tauri::command]
+fn control_media(id: u32, action: &str) -> bool {
+    let command = match action {
+        "pause" => control::Command::Pause,
+        "resume" => control::Command::Resume,
+        "save" => control::Command::Save,
+        _ => return false,
+    };
+    control::request(id, command)
+}
+
 #[tauri::command]
 fn cancel() {
     resoglide_core::cancel()
@@ -363,7 +388,8 @@ async fn export_image(
             return Ok(None);
         };
         let path = file.into_path().map_err(|e| e.to_string())?;
-        let timer = std::time::Instant::now();
+        let _session = media_session(app, false)?;
+        let timer = ActiveTimer::now();
         let result = (|| -> Reply<()> {
             if path
                 .extension()
@@ -432,6 +458,7 @@ fn main() {
         .setup(|app| {
             let _ = migration::run_startup_migration(app.handle());
             updater::reconcile_startup(app.handle());
+            library::Warmup::start(app.handle());
             Ok(())
         })
         .register_asynchronous_uri_scheme_protocol("clip", |ctx, request, responder| {
@@ -498,6 +525,7 @@ fn main() {
             open_image,
             preview,
             enhance,
+            control_media,
             cancel,
             export_image
         ])

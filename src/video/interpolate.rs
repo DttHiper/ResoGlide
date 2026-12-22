@@ -182,27 +182,13 @@ impl Interpolator {
 
     /// Half-open source intervals ensure an aligned right endpoint is emitted
     /// exactly once by the following pair, even across segment boundaries.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn push(
+    #[cfg(test)]
+    fn push(
         &mut self,
         next: Option<VideoFrame>,
-        emit: impl FnMut(&VideoFrame) -> Result<(), VideoError>,
-    ) -> Result<(), VideoError> {
-        let mut discard = Vec::new();
-        self.push_reusing(next, &mut discard, emit)
-    }
-
-    /// Same as [`Self::push`], recycling the retired `previous` frame's heap
-    /// buffer into `recycle` and emitting aligned source frames directly without
-    /// copying pixel data.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn push_reusing(
-        &mut self,
-        next: Option<VideoFrame>,
-        recycle: &mut Vec<u8>,
         mut emit: impl FnMut(&VideoFrame) -> Result<(), VideoError>,
     ) -> Result<(), VideoError> {
-        self.push_reusing_with(next, recycle, None, |frame, _| emit(frame))
+        self.push_reusing_with(next, &mut Vec::new(), None, |frame, _| emit(frame))
     }
 
     pub fn push_reusing_with(

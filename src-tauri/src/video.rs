@@ -3,10 +3,7 @@ use super::{
 };
 use resoglide_core::video::*;
 use serde::{Deserialize, Serialize};
-use std::{
-    path::{Path, PathBuf},
-    time::Instant,
-};
+use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 
@@ -228,22 +225,27 @@ pub async fn video_jobs(app: AppHandle, discard: Option<String>) -> Reply<Vec<Jo
                     frames: raw.completed_frames(),
                     resume: raw.state != VideoJobState::Failed
                         && supported_job(&raw.model.model_id, raw.output.interpolation),
-                    model: match (raw.model.model_id.as_str(), raw.output.interpolation) {
-                        ("realbasicvsr", Some(rate)) if rate.is_rife() => {
-                            "RealBasicVSR + RIFE".into()
-                        }
-                        ("realbasicvsr", _) => "RealBasicVSR".into(),
-                        ("deterministic", Some(rate)) if rate.is_rife() => "RIFE".into(),
-                        _ => raw.model.model_id,
-                    },
+                    model: job_label(&raw.model.model_id, raw.output.interpolation),
                 })
             })
             .collect())
     })
     .await
 }
+fn video_spec(id: &str) -> Option<&'static resoglide_core::models::Model> {
+    resoglide_core::models::find(id).filter(|m| m.kind == resoglide_core::models::ModelKind::Video)
+}
+fn job_label(id: &str, fps: Option<FrameRateEnhancement>) -> String {
+    let motion = fps.is_some_and(FrameRateEnhancement::is_rife);
+    match video_spec(id) {
+        Some(m) if motion => format!("{} + RIFE", m.name),
+        Some(m) => m.name.into(),
+        None if id == "deterministic" && motion => "RIFE".into(),
+        None => id.into(),
+    }
+}
 fn supported_job(model: &str, fps: Option<FrameRateEnhancement>) -> bool {
-    (model == "realbasicvsr" || (model == "deterministic" && fps.is_some()))
+    (video_spec(model).is_some() || (model == "deterministic" && fps.is_some()))
         && fps.is_none_or(FrameRateEnhancement::is_rife)
 }
 
@@ -262,7 +264,7 @@ fn interpolation(target: Option<u32>, fps: f64, mode: &str) -> Reply<Option<Fram
     }
 }
 #[derive(Serialize)]
-struct Codecs {
+pub struct Codecs {
     decoder: String,
     encoder: Option<String>,
     fallback: bool,
@@ -277,13 +279,27 @@ impl Codecs {
     }
 }
 #[derive(Serialize)]
-pub struct Export {
-    codecs: Codecs,
-    path: String,
-    provider: String,
-    w: u32,
-    h: u32,
+#[serde(untagged)]
+pub enum Export {
+    Deferred {
+        checkpoint: bool,
+    },
+    Finished {
+        codecs: Codecs,
+        path: String,
+        provider: String,
+        w: u32,
+        h: u32,
+    },
 }
+
+fn video_result<T>(result: Result<T, VideoError>) -> Reply<Option<T>> {
+    match result {
+        Err(VideoError::SavedForLater) => Ok(None),
+        other => other.map(Some).map_err(err),
+    }
+}
+
 #[tauri::command]
 pub async fn process_video(
     app: AppHandle,
@@ -359,7 +375,7 @@ pub async fn process_video(
             rec.rife_model_path = Some(lib.path(rife_spec)?);
         }
         let (w, h) = if spatial {
-            settings.model = "realbasicvsr".into();
+            video_spec(&settings.model).ok_or("model_selection:")?;
             settings.denoise = 0;
             let spec = settings.spec()?;
             opts.scale = settings.scale;
@@ -417,9 +433,10 @@ pub async fn process_video(
         #[cfg(feature = "private-media")]
         crate::payload::private_config(&app.path().resource_dir().map_err(err)?)?;
         let start = history::now();
-        let timer = Instant::now();
+        let _session = super::media_session(app, true)?;
+        let timer = resoglide_core::control::ActiveTimer::now();
         let mut active_job = rec.job_id.clone();
-        let result = (|| -> Reply<(String, Codecs)> {
+        let result = (|| -> Reply<Option<(String, Codecs)>> {
             let report = |p: VideoProgress| {
                 if let Some(id) = p.job_id.as_ref() {
                     active_job = Some(id.clone());
@@ -432,6 +449,8 @@ pub async fn process_video(
                         p.total_frames,
                         p.eta_secs,
                         p.provider,
+                        p.frame_tiles_done,
+                        p.frame_tiles_total,
                     ),
                 );
             };
@@ -441,9 +460,9 @@ pub async fn process_video(
                 assets::init(app)?;
                 let spec = settings.spec()?;
                 let _pin = lib.pin(spec, false)?;
-                let mut runner =
-                    resoglide_core::still::Runner::with_preference(lib.load(spec)?, preference);
-                let result = enhance_video_resumable(
+                let cached = crate::library::Warmup::take(app, spec.kind);
+                let mut runner = lib.runner(spec, preference, cached)?;
+                let result = video_result(enhance_video_resumable(
                     &clip.runtime,
                     &mut runner,
                     &store,
@@ -452,17 +471,19 @@ pub async fn process_video(
                     &opts,
                     &rec,
                     report,
-                )
-                .map_err(err)?;
-                Ok((
-                    result.summary.provider,
-                    Codecs::new(result.summary.decode.decoder, result.summary.encode),
-                ))
+                ))?;
+                Ok(result.map(|result| {
+                    (
+                        result.summary.provider,
+                        Codecs::new(result.summary.decode.decoder, result.summary.encode),
+                    )
+                }))
             } else {
+                crate::library::Warmup::discard(app);
                 if use_rife {
                     assets::init(app)?;
                 }
-                let result = run_checkpointed_pipeline(
+                let result = video_result(run_checkpointed_pipeline(
                     &clip.runtime,
                     &store,
                     &ws.source,
@@ -471,11 +492,14 @@ pub async fn process_video(
                     &opts,
                     &rec,
                     report,
-                )
-                .map_err(err)?;
-                Ok((result.provider, Codecs::new(result.decoder, result.encode)))
+                ))?;
+                Ok(result
+                    .map(|result| (result.provider, Codecs::new(result.decoder, result.encode))))
             }
         })();
+        if matches!(result, Ok(None)) {
+            return Ok(Some(Export::Deferred { checkpoint: true }));
+        }
         if matches!(&result, Err(e) if e == "Cancelled")
             && let Some(id) = active_job.as_deref()
             && store
@@ -503,15 +527,17 @@ pub async fn process_video(
             digest: None,
         };
         history::save(app, |s| s.append(vec![record]));
-        let (provider, codecs) = result.map_err(|e| {
-            if e == "Cancelled" || e.starts_with("model_") || e.starts_with("runtime_") {
-                e
-            } else {
-                format!("video_failed:{e}")
-            }
-        })?;
+        let (provider, codecs) = result
+            .map_err(|e| {
+                if e == "Cancelled" || e.starts_with("model_") || e.starts_with("runtime_") {
+                    e
+                } else {
+                    format!("video_failed:{e}")
+                }
+            })?
+            .ok_or("video_job:")?;
         app.state::<Media>().set(1, &path, kind(&path).unwrap())?;
-        Ok(Some(Export {
+        Ok(Some(Export::Finished {
             codecs,
             provider,
             path: path.display().to_string(),
@@ -529,9 +555,17 @@ fn video_models_are_exclusive() {
         assert!(!supported_job(old, None));
     }
     assert!(!supported_job("deterministic", None));
-    assert!(!supported_job("realbasicvsr", Some(Double)));
-    assert!(supported_job("realbasicvsr", None));
-    assert!(supported_job("realbasicvsr", Some(RifeDouble)));
+    for (id, name) in [
+        ("animevideov3", "AnimeVideo-v3"),
+        ("general-x4v3", "General-x4v3"),
+    ] {
+        assert!(!supported_job(id, Some(Double)));
+        assert!(supported_job(id, None));
+        assert!(supported_job(id, Some(RifeDouble)));
+        assert_eq!(job_label(id, None), name);
+        assert_eq!(job_label(id, Some(RifeDouble)), format!("{name} + RIFE"));
+    }
+    assert!(!supported_job("retired-video-model", None));
     assert!(supported_job("deterministic", Some(RifeDouble)));
 }
 

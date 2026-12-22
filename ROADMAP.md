@@ -2,6 +2,13 @@
 
 Official targets are **macOS Apple Silicon (arm64)**, **Windows x64**, and **Linux x64**.
 
+## v1.4.0
+
+- Pause and resume image, animation, video and batch processing. Show per-tile video progress and pause between tiles. Save video checkpoints for a later session.
+- Warm up the first installed video upscaler and the selected image model in the background for compatible jobs.
+- Offer Fast (AnimeVideo-v3) and Quality (General-x4v3) video upscaling across supported platforms, using verified external weights and bounded inference. Video jobs saved with the previous upscaler must be restarted.
+- Give large video encoders more time to finish while output grows and keep verified segments after a timeout.
+
 ## v1.3.4
 
 - Local builds keep separate update records so running a newer development build no longer hides an available update in an installed copy.
@@ -17,11 +24,11 @@ Official targets are **macOS Apple Silicon (arm64)**, **Windows x64**, and **Lin
 
 ## v1.3.1
 
-- Calibrate RealBasicVSR on supported NVIDIA, AMD and Intel GPUs using local motion samples, and reduce copying when preparing adjacent frames.
+- Calibrate video upscaling on supported NVIDIA, AMD and Intel GPUs using local RGB samples.
 
 ## v1.3.0
 
-- Use RealBasicVSR for video upscaling and RIFE for frame rate increases. Accelerate video on Apple Silicon with fixed-shape Core ML sessions and reuse results for identical consecutive frame windows.
+- Use a dedicated video upscaler and RIFE for frame rate increases. Accelerate video on Apple Silicon with fixed-shape Core ML sessions.
 
 ## v1.2.5
 
@@ -58,8 +65,8 @@ Official targets are **macOS Apple Silicon (arm64)**, **Windows x64**, and **Lin
 ## v1.0.0
 
 - **Core image & animation engine:** Tiled FP32 ONNX inference, interactive split-slider workspace, GIF/animated WebP synchronized playback, model manager (SHA-256 verified downloads & offline import), sequential batch queue with persistent recovery, local history, noise reduction, custom output dimensions/encoding, and processor selection (`Automatic`, `GPU + CPU`, `CPU only`).
-- **Video workspace & AI interpolation:** Shell-free external FFmpeg/ffprobe 6+ streaming pipeline for MP4, MOV, and WebM; 2×/4× RealBasicVSR video upscaling; optical-flow AI frame interpolation (**RIFE v4.25 Lite**, up to 120 FPS, CFR and VFR) with same-model CPU retry; audio preservation, rational A/V sync, lossless FFV1/Raw NUT checkpointing and crash recovery; and optional hardware video codecs with automatic software fallback.
-- **Packaging, licensing & signed updates:** Native Tauri v2 updater with Minisign signature verification and maintenance gating against GitHub Releases `latest.json`, guided external FFmpeg setup, three Real-ESRGAN FP32 ONNX upscaling models (`x4plus Anime 6B`, `x2plus`, `x4plus`) for images and animations, RealBasicVSR for video and **RIFE v4.25 Lite** (`rife_v4.25_lite.onnx`) with in-app download and offline import, automated SPDX license auditing (`licenses/policy.json`, per-target `THIRD-PARTY-NOTICES.txt`, `MPL-SOURCES.zip`), and automated GitHub Releases packaging (`.dmg`, Windows NSIS `*-setup.exe`, Linux `.deb` and `.rpm`).
+- **Video workspace & AI interpolation:** Shell-free external FFmpeg/ffprobe 6+ streaming pipeline for MP4, MOV, and WebM; 2×/4× Real-ESRGAN video upscaling; optical-flow AI frame interpolation (**RIFE v4.25 Lite**, up to 120 FPS, CFR and VFR) with same-model CPU retry; audio preservation, rational A/V sync, lossless FFV1/Raw NUT checkpointing and crash recovery; and optional hardware video codecs with automatic software fallback.
+- **Packaging, licensing & signed updates:** Native Tauri v2 updater with Minisign signature verification and maintenance gating against GitHub Releases `latest.json`, guided external FFmpeg setup, three Real-ESRGAN FP32 ONNX upscaling models (`x4plus Anime 6B`, `x2plus`, `x4plus`) for images and animations, AnimeVideo-v3 and General-x4v3 for video and **RIFE v4.25 Lite** (`rife_v4.25_lite.onnx`) with in-app download and offline import, automated SPDX license auditing (`licenses/policy.json`, per-target `THIRD-PARTY-NOTICES.txt`, `MPL-SOURCES.zip`), and automated GitHub Releases packaging (`.dmg`, Windows NSIS `*-setup.exe`, Linux `.deb` and `.rpm`).
 
 ## Next steps
 

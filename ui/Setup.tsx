@@ -89,7 +89,7 @@ export function Setup({
 		!!hardware?.runtime_ready,
 		selected?.status === "ready",
 		report?.video ?? "",
-		models.some((m) => m.id === "realbasicvsr" && m.status === "ready"),
+		models.some((m) => m.kind === "video" && m.status === "ready"),
 		models.some((m) => m.id === "rife" && m.status === "ready"),
 	);
 	const mac = report?.platform === "macos";
@@ -227,7 +227,7 @@ export function Setup({
 										: t("Detected", "Algılandı")}{" "}
 									· FFmpeg + ffprobe {report.video}
 									<br />
-									RealBasicVSR ·{" "}
+									{t("Video upscaling", "Video büyütme")} ·{" "}
 									{state.aiVideo ? ready : t("Unavailable", "Kullanılamıyor")}
 									<br />
 									RIFE ·{" "}

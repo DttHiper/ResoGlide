@@ -34,7 +34,7 @@ pub struct Model {
     pub file: &'static str,
 }
 
-pub static CATALOG: [Model; 5] = [
+pub static CATALOG: [Model; 6] = [
     Model {
         id: "anime",
         name: "x4plus Anime 6B",
@@ -76,14 +76,24 @@ pub static CATALOG: [Model; 5] = [
         file: "rife_v4.25_lite.onnx",
     },
     Model {
-        id: "realbasicvsr",
-        name: "RealBasicVSR",
+        id: "animevideov3",
+        name: "AnimeVideo-v3",
         kind: ModelKind::Video,
         scale: 4,
-        bytes: 148_239_017,
-        hash: "52f77c2c835aaa3fe675b3959b2f85010a6c6f63f77f7e279394646e55a4e376",
-        url: "https://download.openmmlab.com/mmediting/restorers/real_basicvsr/realbasicvsr_c64b20_1x30x8_lr5e-5_150k_reds_20211104-52f77c2c.pth",
-        file: "realbasicvsr-52f77c2c.pth",
+        bytes: 2_504_012,
+        hash: "b8a8376811077954d82ca3fcf476f1ac3da3e8a68a4f4d71363008000a18b75d",
+        url: "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-animevideov3.pth",
+        file: "realesr-animevideov3.pth",
+    },
+    Model {
+        id: "general-x4v3",
+        name: "General-x4v3",
+        kind: ModelKind::Video,
+        scale: 4,
+        bytes: 4_885_111,
+        hash: "8dc7edb9ac80ccdc30c3a5dca6616509367f05fbc184ad95b731f05bece96292",
+        url: "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-x4v3.pth",
+        file: "realesr-general-x4v3.pth",
     },
 ];
 
@@ -112,7 +122,7 @@ pub fn load(path: &Path, expected: Option<&Model>) -> Result<Verified> {
         })
         .ok_or_else(|| ModelError("Model SHA-256 mismatch".into()))?;
     let bytes = if spec.kind == ModelKind::Video {
-        crate::realbasicvsr::assemble(&bytes)?
+        crate::srvgg::assemble(spec.id, &bytes)?
     } else {
         bytes
     };

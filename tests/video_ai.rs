@@ -486,79 +486,16 @@ exit 2
     Ok(())
 }
 
+// Compare the shared frame engine to the still-image path using the same weights.
 fn find_local_assets() -> Option<(PathBuf, PathBuf, Option<PathBuf>, Option<PathBuf>)> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let app_inf = home
-        .as_ref()
-        .map(|h| h.join("Library/Application Support/studio.resoglide.desktop/inference"));
-
-    let ort = std::env::var_os("ORT_DYLIB_PATH")
-        .map(PathBuf::from)
-        .filter(|p| p.is_file())
-        .or_else(|| {
-            app_inf
-                .as_ref()
-                .map(|d| d.join("libonnxruntime.1.23.2.dylib"))
-                .filter(|p| p.is_file())
-        })?;
-
-    let anime = std::env::var_os("RESOGLIDE_MODEL")
-        .map(PathBuf::from)
-        .filter(|p| p.is_file())
-        .or_else(|| {
-            app_inf
-                .as_ref()
-                .map(|d| d.join("model.onnx"))
-                .filter(|p| p.is_file())
-        })?;
-
-    let x2plus = app_inf
-        .as_ref()
-        .map(|d| d.join("models/RealESRGAN_x2plus.onnx"))
-        .filter(|p| p.is_file());
-    let x4plus = app_inf
-        .as_ref()
-        .map(|d| d.join("models/RealESRGAN_x4plus.onnx"))
-        .filter(|p| p.is_file());
-
-    Some((ort, anime, x2plus, x4plus))
+    let ort = PathBuf::from(std::env::var_os("ORT_DYLIB_PATH")?);
+    let anime = PathBuf::from(std::env::var_os("RESOGLIDE_MODEL")?);
+    let photos = std::env::var_os("RESOGLIDE_PHOTOS").map(PathBuf::from);
+    let photo = |file: &str| photos.as_ref().map(|d| d.join(file));
+    Some((ort, anime, photo("2model.onnx"), photo("4model.onnx")))
 }
 
-#[cfg(target_os = "macos")]
-fn peak_rss_mib() -> Option<f64> {
-    #[repr(C)]
-    struct Timeval {
-        tv_sec: i64,
-        tv_usec: i32,
-        _pad: i32,
-    }
-    #[repr(C)]
-    struct Rusage {
-        ru_utime: Timeval,
-        ru_stime: Timeval,
-        ru_maxrss: i64,
-        _rest: [i64; 13],
-    }
-    unsafe extern "C" {
-        fn getrusage(who: i32, usage: *mut Rusage) -> i32;
-    }
-    let mut usage = std::mem::MaybeUninit::<Rusage>::zeroed();
-    // RUSAGE_SELF = 0; on macOS ru_maxrss is in bytes.
-    // SAFETY: Valid pointer to Rusage struct.
-    if unsafe { getrusage(0, usage.as_mut_ptr()) } == 0 {
-        let ru = unsafe { usage.assume_init() };
-        Some(ru.ru_maxrss as f64 / (1024.0 * 1024.0))
-    } else {
-        None
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn peak_rss_mib() -> Option<f64> {
-    None
-}
-
-/// Real end-to-end AI video enhancement verification & benchmark on Apple Silicon.
+/// Verify the generic frame engine, container round trips and provider parity.
 /// Runs automatically when a trusted local FFmpeg 6.0+ installation, ONNX Runtime
 /// and verified Real-ESRGAN models are available locally; skips cleanly in offline
 /// CI environments without downloading models or runtimes.
@@ -967,19 +904,6 @@ fn real_ai_video_enhancement_end_to_end_if_available() -> Result<()> {
                 "Accelerated provider {label} diverged unexpectedly from CPU still reference (mae={mae:.4})"
             );
         }
-
-        eprintln!(
-            "  [BENCH 160x160->320x320 6f anime 2x | {label}] provider='{}' cold_init_ms={} warm_ms={} warm_fps={:.2} total_ms={} overall_fps={:.2} ref_max_diff={} ref_mae={:.4} peak_rss_mib={:.1}",
-            summary.provider,
-            summary.metrics.cold_init_ms,
-            summary.metrics.warm_inference_ms,
-            summary.metrics.warm_fps.unwrap_or(0.0),
-            summary.metrics.total_ms,
-            summary.metrics.overall_fps.unwrap_or(0.0),
-            max_diff,
-            mae,
-            peak_rss_mib().unwrap_or(0.0),
-        );
     }
 
     // -------------------------------------------------------------------------

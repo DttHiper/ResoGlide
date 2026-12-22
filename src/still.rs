@@ -381,7 +381,7 @@ pub(crate) struct RunStats {
 }
 
 pub(crate) struct Engine {
-    pub(crate) temporal: bool,
+    layout: Option<crate::srvgg::Layout>,
     native: u32,
     session: ort::session::Session,
     _profile: tempfile::TempDir,
@@ -403,6 +403,10 @@ fn verified_provider(plan: &Plan, session: &mut ort::session::Session) -> Result
 }
 
 impl Engine {
+    pub(crate) fn tiles_per_frame(&self, dims: (u32, u32)) -> u32 {
+        self.layout
+            .map_or_else(|| crate::tile_count(dims.0, dims.1), |l| l.tiles(dims))
+    }
     pub(crate) fn provider(&self) -> &str {
         &self.provider
     }
@@ -431,7 +435,6 @@ impl Engine {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn frame_rgb_into(
         &mut self,
-        neighbours: Option<[&[u8]; 2]>,
         rgb: &[u8],
         dims: (u32, u32),
         scale: u32,
@@ -443,6 +446,26 @@ impl Engine {
         let native = self.native;
         let provider = &mut self.provider;
         let plan = &self.plan;
+        if let Some(layout) = self.layout {
+            return layout
+                .run(
+                    session,
+                    rgb,
+                    dims,
+                    scale,
+                    denoise,
+                    &mut self.scratch,
+                    out_rgb,
+                    |n, total, session| {
+                        if provider.is_empty() {
+                            *provider = verified_provider(plan, session)?;
+                        }
+                        report(n, total, provider);
+                        Ok(())
+                    },
+                )
+                .map_err(|e| Failure("execution", e).into());
+        }
         tiles::process_rgb_into(
             rgb,
             dims,
@@ -451,13 +474,8 @@ impl Engine {
             denoise,
             &mut self.scratch,
             out_rgb,
-            |tile, origin, n, total, inf_scratch| {
-                let context = neighbours.map(|frames| inference::Neighbours {
-                    frames,
-                    stride: dims.0 as usize,
-                    origin,
-                });
-                let out_dims = inference::run_into(context, tile, session, native, inf_scratch)
+            |tile, _, n, total, inf_scratch| {
+                let out_dims = inference::run_into(tile, session, native, inf_scratch)
                     .map_err(|e| Failure("execution", e))?;
                 if provider.is_empty() {
                     *provider = verified_provider(plan, session)?;
@@ -480,13 +498,14 @@ pub(crate) fn with_engine<T>(
     Runner::new(model, auto).run(workload, progress, work)
 }
 
-/// One verified graph and at most one live session, scoped to a serial run.
+/// A verified model and one active execution plan, scoped to a serial run.
 pub struct Runner {
     engine: Option<Engine>,
     model: models::Verified,
     preference: Preference,
     fallback: Option<Plan>,
     session_inits: u64,
+    layout: Option<crate::srvgg::Layout>,
 }
 
 impl Runner {
@@ -500,6 +519,7 @@ impl Runner {
             preference,
             fallback: None,
             session_inits: 0,
+            layout: None,
         }
     }
     pub fn model_spec(&self) -> &'static models::Model {
@@ -510,6 +530,38 @@ impl Runner {
     }
     pub fn has_active_session(&self) -> bool {
         self.engine.is_some()
+    }
+
+    /// Prepare a fixed-size session using synthetic tiles only. Defer any
+    /// precision calibration to the real job.
+    pub fn prewarm(model: models::Verified) -> Result<Option<Self>> {
+        if model.spec.kind == models::ModelKind::Interpolation {
+            return Ok(None);
+        }
+        runtime()?;
+        let mut runner = Self::with_preference(model, Preference::Automatic);
+        let side = tiles::WINDOW;
+        let workload = if runner.model.spec.kind == models::ModelKind::Video {
+            (1920, 1080, 24)
+        } else {
+            (side, side, 24)
+        };
+        if runner.plan_for(workload).1.is_some() {
+            return Ok(None);
+        }
+        let rgb = vec![0u8; (workload.0 * workload.1 * 3) as usize];
+        runner.run(workload, &mut |_, _, _| {}, |engine, report| {
+            engine.frame_rgb_into(
+                &rgb,
+                (workload.0, workload.1),
+                engine.native,
+                Denoise::Off,
+                &mut Vec::new(),
+                report,
+            )
+        })?;
+        // Never carry a failure or synthetic workload fallback into a job.
+        Ok(runner.fallback.is_none().then_some(runner))
     }
     pub(crate) fn release_nvidia_session(&mut self) {
         if self.engine.as_ref().is_some_and(|e| {
@@ -524,48 +576,54 @@ impl Runner {
     pub fn session_init_count(&self) -> u64 {
         self.session_inits
     }
-    fn input_shape(&self) -> Shape {
-        if self.model.spec.kind == models::ModelKind::Video {
-            Shape::Triplet
-        } else {
-            Shape::Tile
-        }
+    fn layout_for(&self, dims: (u32, u32)) -> Option<crate::srvgg::Layout> {
+        let model = self.model.spec;
+        (model.kind == models::ModelKind::Video).then(|| {
+            crate::srvgg::Layout::new(
+                model.id,
+                dims,
+                cfg!(target_os = "macos") && self.preference != Preference::Cpu,
+            )
+        })
     }
+
+    pub(crate) fn tiles_per_frame(&self, w: u32, h: u32) -> u32 {
+        self.layout_for((w, h))
+            .map_or_else(|| crate::tile_count(w, h), |l| l.tiles((w, h)))
+    }
+
+    fn input_shape(&self) -> Shape {
+        self.layout.map_or(Shape::Tile, |l| l.shape())
+    }
+
     fn plan_for(&self, workload: (u32, u32, u32)) -> (Plan, Option<precision::Calibration>) {
         if let Some(plan) = &self.fallback {
             return (plan.clone(), None);
         }
-        let shape = self.input_shape();
+        let shape = self
+            .layout_for((workload.0, workload.1))
+            .map_or(Shape::Tile, |l| l.shape());
         let (w, h, frames) = workload;
-        let tiles = crate::tile_count(w, h).saturating_mul(frames);
-        // Even small frames fill the padded triplet. Preserve the real work
-        // count when selecting a fixed-shape provider for a long clip.
-        let request = if shape == Shape::Triplet {
-            (crate::tiles::WINDOW, crate::tiles::WINDOW, tiles)
-        } else {
-            workload
-        };
-        let mut plan = provider::capabilities().select(self.preference, request);
-        if self.model.spec.kind == models::ModelKind::Video
-            && matches!(plan.config, provider::Config::CoreMl { .. })
-        {
-            // RealBasicVSR has a fixed triplet shape even for tiny clips.
-            // Never retry with the legacy image converter on this graph.
+        let tiles = self.tiles_per_frame(w, h).saturating_mul(frames);
+        let mut plan = provider::capabilities().select(self.preference, workload);
+        if shape.is_video() && matches!(plan.config, provider::Config::CoreMl { .. }) {
             plan.config = provider::Config::CoreMl { fixed: true };
             plan.fallbacks = vec![provider::Config::Cpu];
         }
         let probe = precision::prepare(&self.model, &mut plan, shape, tiles >= 24);
         (plan, probe)
     }
-    pub(crate) fn will_initialize_for(&self, workload: (u32, u32, u32)) -> bool {
+    pub(crate) fn will_initialize_for(&self, workload: (u32, u32, u32), _denoise: Denoise) -> bool {
         let (plan, probe) = self.plan_for(workload);
         probe.is_some()
+            || self.layout != self.layout_for((workload.0, workload.1))
             || self.engine.as_ref().is_none_or(|e| {
                 e.plan.config != plan.config || e.plan.video_tuned != plan.video_tuned
             })
     }
-    /// Compare the current file with the SHA-256 verified bytes, without a second model allocation.
+    /// Verify the installed file without allocating another copy of the model.
     pub fn check_file(&self, path: &Path) -> Result<()> {
+        use sha2::{Digest, Sha256};
         use std::io::Read;
         let meta = path.symlink_metadata()?;
         if !meta.is_file() || meta.len() != self.model.spec.bytes {
@@ -573,14 +631,19 @@ impl Runner {
         }
         let mut file = std::fs::File::open(path)?;
         let mut buffer = [0u8; 65536];
-        for chunk in self.model.bytes.chunks(buffer.len()) {
+        // The video runner holds the assembled graph, not the original weights.
+        let mut digest = Sha256::new();
+        let mut remaining = meta.len();
+        while remaining > 0 {
             checkpoint()?;
-            file.read_exact(&mut buffer[..chunk.len()])?;
-            if &buffer[..chunk.len()] != chunk {
-                return Err("model_invalid:".into());
-            }
+            let len = remaining.min(buffer.len() as u64) as usize;
+            file.read_exact(&mut buffer[..len])?;
+            digest.update(&buffer[..len]);
+            remaining -= len as u64;
         }
-        if file.read(&mut buffer[..1])? != 0 {
+        if file.read(&mut buffer[..1])? != 0
+            || format!("{:x}", digest.finalize()) != self.model.spec.hash
+        {
             return Err("model_invalid:".into());
         }
         Ok(())
@@ -657,18 +720,25 @@ impl Runner {
         progress: &mut Report<'_>,
         work: impl FnMut(&mut Engine, &mut Report<'_>) -> Result<T>,
     ) -> Result<(T, String)> {
-        let (value, provider, _) = self.run_with_stats(workload, progress, work)?;
+        let (value, provider, _) = self.run_with_stats(workload, Denoise::Off, progress, work)?;
         Ok((value, provider))
     }
 
     pub(crate) fn run_with_stats<T>(
         &mut self,
         workload: (u32, u32, u32),
+        _denoise: Denoise,
         progress: &mut Report<'_>,
         work: impl FnMut(&mut Engine, &mut Report<'_>) -> Result<T>,
     ) -> Result<(T, String, RunStats)> {
         checkpoint()?;
         runtime()?;
+        let layout = self.layout_for((workload.0, workload.1));
+        if self.layout != layout {
+            self.engine = None;
+            self.layout = layout;
+            self.fallback = None;
+        }
         let (mut plan, probe) = self.plan_for(workload);
         let mut calibration = Duration::ZERO;
         if let Some(probe) = probe {
@@ -677,10 +747,7 @@ impl Runner {
             probe.run(&self.model, &mut plan)?;
             calibration = start.elapsed();
         }
-        let initialize = match self.model.spec.kind {
-            models::ModelKind::Video => crate::realbasicvsr::session,
-            _ => inference::build_session,
-        };
+        let initialize = inference::build_session;
         let (value, provider, mut stats) =
             self.run_plan_with_stats(plan, progress, work, initialize)?;
         stats.cold_init_duration += calibration;
@@ -720,13 +787,13 @@ impl Runner {
                 if self.engine.is_none() {
                     let dir = tempfile::tempdir()?;
                     let init_start = Instant::now();
-                    let mut session = if plan.video_tuned {
+                    let mut session = if plan.video_tuned || self.layout.is_some() {
                         inference::build_profile(
                             &self.model.bytes,
                             plan.config,
                             dir.path(),
                             self.input_shape(),
-                            true,
+                            plan.video_tuned,
                         )
                     } else {
                         initialize(&self.model.bytes, plan.config, dir.path())
@@ -741,11 +808,12 @@ impl Runner {
                     .map_err(|e| Failure("validation", e))?
                     .map(|executed| plan.evidence(&executed, provider::capabilities()))
                     .unwrap_or_default();
+                    checkpoint()?;
                     stats.cold_init_duration += init_start.elapsed();
                     stats.sessions_initialized += 1;
                     self.session_inits += 1;
                     self.engine = Some(Engine {
-                        temporal: self.model.spec.kind == models::ModelKind::Video,
+                        layout: self.layout,
                         native: self.model.spec.scale,
                         session,
                         _profile: dir,
@@ -809,6 +877,100 @@ impl Runner {
 mod tests {
     use super::*;
     use crate::provider::Config;
+
+    #[test]
+    fn same_size_replacement_cannot_reuse_verified_video_session() -> Result<()> {
+        let _guard = crate::CANCEL_LOCK.lock().unwrap();
+        crate::reset();
+        static SPEC: models::Model = models::Model {
+            bytes: 3,
+            hash: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            ..models::CATALOG[4]
+        };
+        let spec = &SPEC;
+        let file = tempfile::NamedTempFile::new()?;
+        std::fs::write(file.path(), b"abc")?;
+        let runner = Runner::new(
+            models::Verified {
+                spec,
+                bytes: vec![],
+            },
+            true,
+        );
+        runner.check_file(file.path())?;
+        std::fs::write(file.path(), b"abd")?;
+        assert_eq!(
+            runner.check_file(file.path()).unwrap_err().to_string(),
+            "model_invalid:"
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires verified video and image models and ONNX Runtime"]
+    fn startup_reuses_verified_session() -> Result<()> {
+        let _guard = crate::CANCEL_LOCK.lock().unwrap();
+        crate::reset();
+        runtime()?;
+        for key in [
+            "RESOGLIDE_ANIMEVIDEO",
+            "RESOGLIDE_GENERAL_VIDEO",
+            "RESOGLIDE_MODEL",
+        ] {
+            let path = PathBuf::from(std::env::var_os(key).unwrap());
+            let start = Instant::now();
+            let mut runner = Runner::new(models::load(&path, None)?, true);
+            let spec = runner.model_spec();
+            let workload = if spec.kind == models::ModelKind::Video {
+                (1920, 1080, 24)
+            } else {
+                (140, 140, 24)
+            };
+            let render = |engine: &mut Engine, _: &mut Report<'_>| {
+                let rgb: Vec<_> = (0..workload.0 * workload.1 * 3)
+                    .map(|i| (i % 251) as u8)
+                    .collect();
+                let mut out = vec![];
+                engine.frame_rgb_into(
+                    &rgb,
+                    (workload.0, workload.1),
+                    spec.scale,
+                    Denoise::Off,
+                    &mut out,
+                    &mut |_, _, _| {},
+                )?;
+                Ok(out)
+            };
+            let (expected, provider, stats) =
+                runner.run_with_stats(workload, Denoise::Off, &mut |_, _, _| {}, render)?;
+            eprintln!(
+                "{} cold {:?} init {:?} {provider}",
+                spec.id,
+                start.elapsed(),
+                stats.cold_init_duration
+            );
+            if runner.plan_for(workload).1.is_some() || stats.fallback_count > 0 {
+                eprintln!("{} needs hardware calibration or fallback", spec.id);
+                continue;
+            }
+            drop(runner);
+            let start = Instant::now();
+            let mut runner = Runner::prewarm(models::load(&path, Some(spec))?)?
+                .expect("a compatible session should be ready");
+            eprintln!("{} prewarm {:?}", spec.id, start.elapsed());
+            let start = Instant::now();
+            runner.check_file(&path)?;
+            assert!(!runner.will_initialize_for(workload, Denoise::Off));
+            let (actual, warmed, stats) =
+                runner.run_with_stats(workload, Denoise::Off, &mut |_, _, _| {}, render)?;
+            eprintln!("{} ready {:?} {warmed}", spec.id, start.elapsed());
+            assert_eq!(stats.sessions_initialized, 0);
+            assert_eq!(runner.session_init_count(), 1);
+            assert_eq!(expected.len(), actual.len());
+            assert!(expected == actual);
+        }
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires verified Anime and CPU runtime"]

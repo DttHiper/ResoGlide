@@ -1759,6 +1759,7 @@ pub async fn install_update(app: AppHandle, version: String) -> Reply<UpdateSnap
         }
 
         ws.runner = None;
+        library::Warmup::discard(&app);
         app.state::<media::Media>().clear();
         drop(ws);
 
@@ -1830,6 +1831,7 @@ pub async fn restart_for_update(app: AppHandle) -> Reply<()> {
         let _lease = lib.lease().map_err(|_| "update_busy:model_operation")?;
         let _lock = UpdateStore::local(&app)?.try_lock()?;
         ws.runner = None;
+        library::Warmup::discard(&app);
         app.state::<media::Media>().clear();
         drop(ws);
         guard.disarm();

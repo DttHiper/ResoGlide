@@ -118,28 +118,8 @@ fn decoded_audio_pcm_stats(
     Ok((samples, rms))
 }
 
-fn find_local_assets() -> Option<(PathBuf, PathBuf)> {
-    let ort = std::env::var_os("ORT_DYLIB_PATH")
-        .map(PathBuf::from)
-        .filter(|p| p.is_file())
-        .or_else(|| {
-            let home = std::env::var_os("HOME").map(PathBuf::from)?;
-            let app_ort = home.join(
-                "Library/Application Support/studio.resoglide.desktop/inference/libonnxruntime.1.23.2.dylib",
-            );
-            app_ort.is_file().then_some(app_ort)
-        })?;
-    let anime = std::env::var_os("RESOGLIDE_MODEL")
-        .map(PathBuf::from)
-        .filter(|p| p.is_file())
-        .or_else(|| {
-            let home = std::env::var_os("HOME").map(PathBuf::from)?;
-            let app_model = home
-                .join("Library/Application Support/studio.resoglide.desktop/inference/model.onnx");
-            app_model.is_file().then_some(app_model)
-        })?;
-    Some((ort, anime))
-}
+mod support;
+use support::video_assets;
 
 fn make_frame(width: u32, height: u32, idx: u64, ts: FrameTimestamp) -> VideoFrame {
     let fmt = FrameFormat::rgb24(width, height);
@@ -1198,12 +1178,12 @@ fn real_ai_vfr_audio_and_fallback_if_available() -> Result<()> {
         }
         Err(other) => return Err(other.into()),
     };
-    let Some((ort_path, anime_path)) = find_local_assets() else {
+    let Some((ort_path, anime_path)) = video_assets() else {
         eprintln!("SKIPPED real AI M4.3 test (local ORT/model assets not found)");
         return Ok(());
     };
     still::init_runtime(&ort_path)?;
-    let verified_model = models::load(&anime_path, models::find("anime"))?;
+    let verified_model = models::load(&anime_path, models::find("animevideov3"))?;
 
     let dir = tempfile::tempdir()?;
     let work = dir.path();

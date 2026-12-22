@@ -3,13 +3,13 @@
   "publicDistribution": true,
   "commercialDistribution": false,
   "reviewedInputs": {
-    "Cargo.lock": "1509cf5cb3db32c550f2827f1cd421a1d2b16ec9c057b944c2f9569b1257b4cf",
-    "package-lock.json": "c27a5f22968620341e575f7e49be15f2b750e3c8a5d76d76eb7b972c54070acd",
+    "Cargo.lock": "4f988de7cebf360214bf181a99cf3379889edeb284f5c7c8cf35965016d5e925",
+    "package-lock.json": "ec64c53055fe0e8c6417e1573811521df983d40b44503d308500c8c0c6b45d13",
     "src-tauri/payload.json": "d2af84a3c046d9b5050e8c6fbef7baa02a1637e5b21de70d37b7555967247478",
-    "src/models.rs": "574d7b368bec2c0e8783ce530919fa825ce0f97e4fcd2ac068b9ef9fe0112466",
+    "src/models.rs": "d7527f61901ea1af78179fb09cefebf29554baf2e1ab65dc21405cf94a9b2365",
     "licenses/WebView2-LICENSE.txt": "0af8f1b807512aae39c2ac1aa4d0cae65cabecb6fd554b8439a5162a0d6eca55",
     "licenses/WebView2-NOTICE.txt": "106423785c5b7eba0a8e61d1837f2132e9c828e20ad530f565d981c1df60dd90",
-    ".github/workflows/native.yml": "61b0ee74cbb148ac678ba1c21fa62f7800f0277fe99509eb9fa8b6a749c8c26e",
+    ".github/workflows/native.yml": "dcc98991088f4dba31877c5c78167df00e7afe5abea6595ae7ea652511467861",
     "licenses/objc2-LICENSE.md": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
     "licenses/upstream.json": "7b487e0569494eca63c4d433a221604ecff601a857d2e3bb52c2e59a544b2694",
     "scripts/check-linux.sh": "66ed247deda499097c1c53022c38f9fe85b772c53ece327540ebfd762bc08997",
@@ -164,8 +164,8 @@
       "conditions": "Optional user-downloaded or offline-imported FP32 ONNX models; never bundled in installers. Retain BSD-3-Clause attribution in docs/NOTICES.md and THIRD-PARTY-NOTICES.txt."
     },
     {
-      "id": "realbasicvsr-external",
-      "license": "RealBasicVSR and MMagic reference code Apache-2.0. No checkpoint redistribution rights assumed.",
+      "id": "srvgg-external",
+      "license": "Real-ESRGAN SRVGG reference code BSD-3-Clause. No checkpoint redistribution rights assumed.",
       "packages": [
         "dmg",
         "nsis",
@@ -174,7 +174,7 @@
         "appimage"
       ],
       "public": true,
-      "conditions": "Ship only the weight-free graph recipe. Users explicitly download the REDS 150k checkpoint from OpenMMLab or import it offline. Verify SHA-256 before assembly. Never bundle or mirror weights."
+      "conditions": "Ship only weight-free recipes. Users download AnimeVideo-v3 and General-x4v3 from the official Real-ESRGAN v0.2.5.0 release or import them offline. Verify SHA-256 before assembly. Never bundle or mirror weights."
     },
     {
       "id": "rife-weights",

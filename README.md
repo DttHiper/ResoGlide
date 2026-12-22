@@ -33,7 +33,9 @@
 
 - **No account required.** ResoGlide collects no telemetry, keeps your files on your computer and asks before downloading models, GPU runtimes or updates.
 - **Still images & animations** — Work with PNG, JPEG, 24-bit BMP, GIF and WebP files, including animated WebP. Compare the original and the result with a slider or process up to 100 files in a batch. ResoGlide saves your queue and history locally.
-- **Video workspace** — Upscale MP4, MOV, WebM and MKV videos by 2× or 4×. Use **RIFE v4.25 Lite** to interpolate frames at up to 120 FPS for constant or variable frame rates (CFR and VFR). Only **RealBasicVSR** upscales video. If acceleration fails, the same models can run on CPU. It preserves audio and lets you resume interrupted jobs from lossless checkpoints. Hardware support includes VideoToolbox, NVDEC/NVENC, QSV, AMF and VA-API.
+- **Video workspace** — Upscale MP4, MOV, WebM and MKV videos by 2× or 4×. Use **RIFE v4.25 Lite** to interpolate frames at up to 120 FPS for constant or variable frame rates (CFR and VFR). If acceleration fails, the same models can run on CPU. It preserves audio and lets you resume interrupted jobs from lossless checkpoints. Hardware support includes VideoToolbox, NVDEC/NVENC, QSV, AMF and VA-API.
+- **Upscaling mode** — **Fast** (AnimeVideo-v3) is the default. **Quality** (General-x4v3) prioritizes fine textures and can take longer. Both process each frame independently. Details can vary from frame to frame during motion.
+- **Pause and resume** — Pause an image, animation, video or batch at the next safe processing step. For frames processed in tiles, a second counter shows progress within the frame. Video upscaling pauses after the current tile or full frame. Keep the app open to resume. For videos, choose **Save and resume later** and wait for **Checkpoint saved** before closing. Reopen the same source, select **Resume** and confirm the original output path. Saving finishes the current frame and keeps processed frames on disk. Final assembly, including RIFE interpolation, restarts from the beginning. If final encoding times out, reopen the source to resume from the verified segments.
 - **AI models** — Three FP32 Real-ESRGAN ONNX models (`x4plus Anime 6B`, `x2plus`, `x4plus`) upscale images and animations. **RIFE v4.25 Lite** (`rife_v4.25_lite.onnx`) handles video frame interpolation.
 - **Hardware acceleration** — Choose **Automatic**, **GPU + CPU** or **CPU only**. ResoGlide uses DirectML on Windows, Core ML on Apple Silicon and CUDA, TensorRT, MIGraphX or OpenVINO on Linux.
 
@@ -62,8 +64,9 @@ The macOS app is not notarized, and the Windows installer has no Authenticode si
 
 ### Models & video tools
 
-- **Models** — Open **Manage models** to download Real-ESRGAN for images, **RealBasicVSR** for video upscaling or **RIFE v4.25 Lite** for frame interpolation. Combined video jobs require both video models. You can also import models offline. ResoGlide checks each model’s file size and SHA-256 checksum. The installers do not include model weights.
-- **Video upscaling** — For offline import use the [OpenMMLab REDS 150k checkpoint](https://github.com/open-mmlab/mmagic/tree/main/configs/real_basicvsr) ending in `52f77c2c.pth`. ResoGlide processes overlapping groups of three frames at 4× and resizes for 2×. Long clips can be slow on CPU. Start a new export for older jobs that used Real-ESRGAN or classic motion compensation.
+- **First job** — At startup ResoGlide tries to prepare Fast, or Quality if only that upscaler is installed, followed by the selected image model. A compatible first job can use the prepared session. Unused sessions expire after two minutes. RIFE starts when needed. Startup never downloads weights.
+- **Models** — Download the model you want in **Manage models** or import it offline. For combined jobs install the chosen upscaler and **RIFE v4.25 Lite**. ResoGlide verifies each file’s size and SHA-256 checksum. Installers contain no weights.
+- **Video upscaling** — For offline installation choose `realesr-animevideov3.pth` or `realesr-general-x4v3.pth` from [Real-ESRGAN v0.2.5.0](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0). The app downsamples the 4× output for 2×. Saved jobs resume with their original model. Start a new export for jobs saved with a retired model.
 - **Video processing** — Install matching versions of `ffmpeg` and `ffprobe` (6.0 or later). For Windows or Linux, choose a versioned `win64` or `linux64` archive from [FFmpeg Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases). On Apple Silicon, use [Homebrew](https://formulae.brew.sh/formula/ffmpeg). Open **Settings → Dependency setup** to check the installation or select `ffmpeg` manually. Builds with `--enable-nonfree` are unsupported. You can work with still images and animations without FFmpeg.
 
 ### GPU acceleration
@@ -86,11 +89,11 @@ ResoGlide checks the GPU, driver, installed CUDA libraries (12.8 or later in the
 
 Quit and reopen ResoGlide to apply your selection. To switch back, select **Restore default CPU**. ResoGlide keeps the verified CUDA files for offline use.
 
-### RealBasicVSR on NVIDIA, AMD and Intel GPUs
+### Video upscaling on NVIDIA, AMD and Intel GPUs
 
 For video jobs with at least 24 tiles across frames, **Automatic** and **GPU + CPU** can compare settings on the selected GPU. On Linux, CUDA tests eligible NVIDIA precision modes. DirectML tests a different graph optimization level, MIGraphX tests additional kernel tuning and OpenVINO tests running without OpenCL throttling. These last three paths keep FP32. Availability depends on the installed runtime and driver.
 
-The first job can take longer. ResoGlide tests three local sequences of moving patterns. A setting must reduce median inference time by at least 10% and keep every sample within one 8-bit channel level of the default output, with RMS difference at most 0.25. A new accelerated session must reproduce those samples and the speed gain. Otherwise ResoGlide retries the default settings. These checks cannot guarantee identical pixels or faster exports on every clip.
+The first job can take longer. ResoGlide tests three local test patterns. A setting must reduce median inference time by at least 10% and keep every sample within one 8-bit channel level of the default output, with RMS difference at most 0.25. A new accelerated session must reproduce those samples and the speed gain. Otherwise ResoGlide retries the default settings. These checks cannot guarantee identical pixels or faster exports on every clip.
 
 ### Automatic precision on NVIDIA GPUs (Linux)
 

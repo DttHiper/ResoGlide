@@ -8,7 +8,7 @@ use std::{
     fs::{self, File},
     io::Write,
     path::PathBuf,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tauri::{AppHandle, Emitter, Manager};
@@ -30,6 +30,85 @@ pub struct Library {
     dir: PathBuf,
     roots: Vec<PathBuf>,
     anime_override: Option<OsString>,
+}
+
+// The first job closes the slot, even if preparation is still in progress.
+// Only the handoff takes the lock. Loading and inference run outside it.
+pub(crate) struct Warmup(Mutex<Option<Vec<Runner>>>);
+
+impl Warmup {
+    fn open(&self) -> bool {
+        self.0.lock().is_ok_and(|slot| slot.is_some())
+    }
+
+    fn prepare(&self, app: &AppHandle) -> Reply<()> {
+        let _job = app
+            .state::<crate::updater::MaintenanceGate>()
+            .begin_job(crate::updater::JobKind::Model)?;
+        let lib = Library::new(app)?;
+        let video = ["animevideov3", "general-x4v3"]
+            .into_iter()
+            .filter_map(registry::find)
+            .find(|spec| lib.path(spec).is_ok());
+        for spec in [video, lib.selected().ok()].into_iter().flatten() {
+            if !self.open() {
+                break;
+            }
+            let Ok(model) = lib.load(spec) else { continue };
+            assets::init(app)?;
+            if !self.open() {
+                break;
+            }
+            if let Ok(Some(runner)) = Runner::prewarm(model)
+                && let Ok(mut slot) = self.0.lock()
+                && let Some(ready) = slot.as_mut()
+            {
+                ready.push(runner);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn start(app: &AppHandle) {
+        let state = Arc::new(Self(Mutex::new(Some(Vec::new()))));
+        app.manage(state.clone());
+        let app = app.clone();
+        let _ = std::thread::Builder::new()
+            .name("model-warmup".into())
+            .spawn(move || {
+                let _ = state.prepare(&app);
+                drop(app);
+                if state
+                    .0
+                    .lock()
+                    .is_ok_and(|s| s.as_ref().is_some_and(|v| !v.is_empty()))
+                {
+                    let timer = Arc::downgrade(&state);
+                    drop(state);
+                    std::thread::sleep(Duration::from_secs(120));
+                    if let Some(state) = timer.upgrade() {
+                        state.finish(None);
+                    }
+                }
+            });
+    }
+
+    fn finish(&self, kind: Option<ModelKind>) -> Option<Runner> {
+        let ready = self.0.lock().ok()?.take()?;
+        ready
+            .into_iter()
+            .find(|r| Some(r.model_spec().kind) == kind)
+    }
+
+    pub fn take(app: &AppHandle, kind: ModelKind) -> Option<Runner> {
+        app.try_state::<Arc<Self>>()?.finish(Some(kind))
+    }
+
+    pub fn discard(app: &AppHandle) {
+        if let Some(state) = app.try_state::<Arc<Self>>() {
+            state.finish(None);
+        }
+    }
 }
 
 fn io_error(e: std::io::Error) -> String {
@@ -129,7 +208,16 @@ impl Library {
         if spec.id != id || scale > spec.scale {
             return Err("model_selection:".into());
         }
-        if let Some(runner) = cached.filter(|r| r.matches_preference(id, preference)) {
+        self.runner(spec, preference, cached)
+    }
+
+    pub(super) fn runner(
+        &self,
+        spec: &'static Model,
+        preference: Preference,
+        cached: Option<Runner>,
+    ) -> Reply<Runner> {
+        if let Some(runner) = cached.filter(|r| r.matches_preference(spec.id, preference)) {
             let path = self.path(spec)?;
             runner.check_file(&path).map_err(|e| {
                 if e.to_string() == "Cancelled" {
@@ -254,6 +342,7 @@ pub async fn manage_model(app: AppHandle, id: String, action: Action) -> Reply<V
         let lib = Library::new(&app)?;
         let _lease = lib.lease()?;
         let spec = registry::find(&id).ok_or("model_selection:")?;
+        Warmup::discard(&app);
         match action {
             Action::Select => {
                 lib.select(spec)?;
@@ -324,6 +413,15 @@ pub async fn manage_model(app: AppHandle, id: String, action: Action) -> Reply<V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn early_job_closes_warmup_without_waiting_for_inference() {
+        let state = Warmup(Mutex::new(Some(Vec::new())));
+        assert!(state.open());
+        assert!(state.finish(Some(ModelKind::Video)).is_none());
+        assert!(!state.open());
+        assert!(state.finish(None).is_none());
+    }
 
     #[test]
     fn concurrent_job_excludes_mutation_and_unknown_ids() {

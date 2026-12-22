@@ -3,7 +3,9 @@ import { test } from "node:test";
 import {
 	compatible,
 	videoModelsReady,
+	videoModes,
 	initialVideo,
+	frameProgress,
 	clock,
 	stage,
 	rateLabel,
@@ -66,6 +68,16 @@ test("inspector retains fractional cadence and millisecond durations", () => {
 	assert.equal(durationLabel(62.25), "01:02.250");
 });
 
+test("video mode order, labels and model identities stay paired", () => {
+	assert.deepEqual(
+		videoModes.map((m) => [m.tr, m.en, m.name, m.id]),
+		[
+			["Hızlı", "Fast", "AnimeVideo-v3", "animevideov3"],
+			["Kaliteli", "Quality", "General-x4v3", "general-x4v3"],
+		],
+	);
+});
+
 test("only requested video models gate export", () => {
 	const both = { ...initialVideo, target: 0 };
 	const fps = { ...both, spatial: false };
@@ -76,4 +88,18 @@ test("only requested video models gate export", () => {
 	assert.ok(!videoModelsReady(both, true, false));
 	assert.ok(!videoModelsReady(both, false, true));
 	assert.ok(videoModelsReady(both, true, true));
+});
+
+test("tile progress advances before frame one and counts committed frames once", () => {
+	const progress = (frames: number, tiles: number) =>
+		frameProgress("Enhancing", frames, 278, tiles, 220);
+	assert.equal(progress(0, 1)?.value, 1 / 220);
+	assert.equal(progress(0, 110)?.value, 0.5);
+	assert.equal(progress(0, 220)?.value, progress(1, 0)?.value);
+	assert.equal(progress(120, 55)?.value, 120.25);
+	assert.equal(progress(278, 0), undefined);
+	assert.equal(frameProgress("Enhancing", 3, null, 2, 4)?.value, 3.5);
+	assert.equal(frameProgress("Enhancing", 3, 5, 1, 1), undefined);
+	assert.equal(frameProgress("Assembling", 3, 5, 220, 220), undefined);
+	assert.equal(frameProgress("Checkpointing", 2, 5, 220, 220), undefined);
 });

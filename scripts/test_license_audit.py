@@ -183,7 +183,7 @@ class LicenseAuditTests(unittest.TestCase):
                     self.assertNotIn(dev_only, names)
                 # Key license notices and MPL source pointers must appear in generated output.
                 self.assertIn("Real-ESRGAN © 2021 Xintao Wang", first)
-                self.assertIn("Optional RealBasicVSR REDS 150k", first)
+                self.assertIn("Optional AnimeVideo-v3 and General-x4v3", first)
                 self.assertIn("Practical-RIFE © Megvii / hzwer", first)
                 self.assertEqual("Microsoft WebView2 SDK 1.0.3800.47" in first, "windows" in target)
                 for snippet in (

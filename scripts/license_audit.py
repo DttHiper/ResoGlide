@@ -236,8 +236,8 @@ def render(target):
         "included in licenses/MPL-SOURCES.zip as original .crate (tar.gz) files.", "",
         "Optional Real-ESRGAN models (separately obtained):",
         "Real-ESRGAN © 2021 Xintao Wang (BSD-3-Clause); FP32 ONNX exports by SkillSafe.",
-        "Optional RealBasicVSR REDS 150k checkpoint (separately obtained from OpenMMLab).",
-        "RealBasicVSR by Chan, Zhou, Xu and Loy (CVPR 2022). Reference code under Apache-2.0.",
+        "Optional AnimeVideo-v3 and General-x4v3 checkpoints from Real-ESRGAN v0.2.5.0.",
+        "Only weight-free SRVGG graph recipes are included. See docs/NOTICES.md.",
         "Optional RIFE v4.25 Lite model (separately obtained):",
         "Practical-RIFE © Megvii / hzwer (MIT); ONNX export by latentdivergence/fixflix-rife-lite.",
         "",
@@ -338,13 +338,14 @@ def validate_policy():
             raise ValueError(f"Dependency review required for {name}")
     models_src = (ROOT / "src/models.rs").read_text().lower()
     if (component("webview2-sdk-loader")["license"] != "BSD-3-Clause"
-            or "realesrgan" not in models_src or "realbasicvsr" not in models_src or "rife" not in models_src):
+            or "realesrgan" not in models_src or "animevideov3" not in models_src
+            or "general-x4v3" not in models_src or "rife" not in models_src):
         raise ValueError("Review model and loader rights")
     # Explicit release engineering work is required to resolve each review.
     scopes = {
         "resoglide": FORMATS, "rust-crates": FORMATS, "frontend-npm": FORMATS,
         "onnxruntime-1.23": FORMATS, "ffmpeg-private-media": FORMATS,
-        "realesrgan-weights": FORMATS, "rife-weights": FORMATS, "realbasicvsr-external": FORMATS,
+        "realesrgan-weights": FORMATS, "rife-weights": FORMATS, "srvgg-external": FORMATS,
         "webview2-sdk-loader": ["nsis"], "gpu-vendor-runtimes": FORMATS,
         "commercial-product": [], "codec-patents": FORMATS,
         "nsis-installer": ["nsis"], "windows-native": ["nsis"],

@@ -1,3 +1,4 @@
+import type { VideoModel } from "./videoPlan";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -6,7 +7,7 @@ import type { Translate } from "./Viewer";
 import { resourceError } from "./resources";
 
 export type Model = {
-	id: "anime" | "x2plus" | "x4plus" | "rife" | "realbasicvsr";
+	id: "anime" | "x2plus" | "x4plus" | "rife" | VideoModel;
 	name: string;
 	kind: "upscale" | "interpolation" | "video";
 	scale: number;
@@ -71,9 +72,13 @@ export function Models({
 			"For large photo prints and fine textures in landscapes and portraits.",
 			"Büyük fotoğraf baskıları, manzara ve portrelerde ince dokular için.",
 		),
-		realbasicvsr: t(
-			"Video upscaling with adjacent frames. Import the official 52f77c2c .pth file.",
-			"Komşu karelerle video büyütme. İçe aktarmak için resmî 52f77c2c .pth dosyasını seç.",
+		animevideov3: t(
+			"Fast video upscaling for animation and line art. Import realesr-animevideov3.pth.",
+			"Hızlı mod, animasyon ve çizimler için. İçe aktarmak için realesr-animevideov3.pth dosyasını seç.",
+		),
+		"general-x4v3": t(
+			"Quality mode for general video and fine textures. Import realesr-general-x4v3.pth.",
+			"Kaliteli mod, genel videolar ve ince dokular için. İçe aktarmak için realesr-general-x4v3.pth dosyasını seç.",
 		),
 		rife: t(
 			"Optical-flow AI video frame interpolation (2× and custom target FPS up to 120).",
@@ -285,10 +290,9 @@ export function Models({
 					"Yalnızca indirmeler internet kullanır. Görseller cihazda kalır.",
 				)}
 				<br />
-				Real-ESRGAN © Xintao Wang · BSD-3-Clause · ONNX {t("by", "dönüşümü")}{" "}
-				SkillSafe
+				Real-ESRGAN © Xintao Wang · BSD-3-Clause
 				<br />
-				RealBasicVSR · OpenMMLab
+				{t("Image models", "Görsel modelleri")} · ONNX · SkillSafe
 				<br />
 				RIFE © Megvii / Practical-RIFE · MIT
 			</small>

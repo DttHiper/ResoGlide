@@ -1,4 +1,5 @@
 pub use image::DynamicImage as Picture;
+pub mod control;
 mod denoise;
 pub use denoise::Denoise;
 mod hardware;
@@ -6,9 +7,9 @@ pub mod inference;
 pub mod media;
 pub mod models;
 pub mod provider;
-mod realbasicvsr;
 pub mod resolution;
 pub mod runtime_probe;
+mod srvgg;
 pub mod still;
 mod tiles;
 
@@ -21,6 +22,7 @@ pub(crate) static CANCEL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub fn cancel() {
     CANCEL.store(true, Ordering::Relaxed);
+    control::cancel();
 }
 pub fn reset() {
     CANCEL.store(false, Ordering::Relaxed);
@@ -29,6 +31,7 @@ pub(crate) fn is_cancelled() -> bool {
     CANCEL.load(Ordering::Relaxed)
 }
 fn checkpoint() -> Result<()> {
+    control::boundary(false);
     if is_cancelled() {
         return Err("Cancelled".into());
     }

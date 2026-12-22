@@ -559,7 +559,9 @@ pub(crate) fn build_profile(
                 .with_model_format(ort::ep::coreml::ModelFormat::NeuralNetwork)
                 .with_compute_units(ort::ep::coreml::ComputeUnits::All)
                 .with_static_input_shapes(fixed);
-            if fixed
+            if input.is_video() {
+                ep = ep.with_low_precision_accumulation_on_gpu(false);
+            } else if fixed
                 && let Some(cache_dir) =
                     crate::still::coreml_cache_dir().and_then(|d| prepare_model_cache(&d, true))
                 && let Some(cache_str) = cache_dir.to_str()
@@ -744,7 +746,7 @@ pub(crate) struct InferenceScratch {
     pub(crate) output_rgb: Vec<u8>,
 }
 
-const U8_TO_F32: [f32; 256] = {
+pub(crate) const U8_TO_F32: [f32; 256] = {
     let mut lut = [0.0f32; 256];
     let mut i = 0;
     while i < 256 {
@@ -754,14 +756,7 @@ const U8_TO_F32: [f32; 256] = {
     lut
 };
 
-pub(crate) struct Neighbours<'a> {
-    pub frames: [&'a [u8]; 2],
-    pub stride: usize,
-    pub origin: (u32, u32),
-}
-
 pub(crate) fn run_into(
-    neighbours: Option<Neighbours<'_>>,
     input: &Image,
     session: &mut Session,
     native: u32,
@@ -782,12 +777,8 @@ pub(crate) fn run_into(
         .unwrap_or((w, h));
     let plane = pw * ph;
     let total = plane * 3;
-    // Write the centre directly into its final plane. Keep all three
-    // planes allocated across tiles instead of clearing and copying them.
-    let batch = if neighbours.is_some() { 3 } else { 1 };
-    scratch.input_f32.resize(total * batch, 0.0);
-    let centre = if batch == 3 { total } else { 0 };
-    let (r_in, gb_in) = scratch.input_f32[centre..centre + total].split_at_mut(plane);
+    scratch.input_f32.resize(total, 0.0);
+    let (r_in, gb_in) = scratch.input_f32.split_at_mut(plane);
     let (g_in, b_in) = gb_in.split_at_mut(plane);
     if pw == w && ph == h {
         for (i, p) in input.rgb.as_chunks::<3>().0.iter().enumerate() {
@@ -808,22 +799,7 @@ pub(crate) fn run_into(
             }
         }
     }
-    if let Some(context) = neighbours {
-        let (left, top) = context.origin;
-        for (frame, base) in context.frames.into_iter().zip([0, total * 2]) {
-            for y in 0..ph {
-                let row = ((top as usize + y.min(h - 1)) * context.stride + left as usize) * 3;
-                for x in 0..pw {
-                    let src = row + x.min(w - 1) * 3;
-                    for c in 0..3 {
-                        scratch.input_f32[base + c * plane + y * pw + x] =
-                            U8_TO_F32[frame[src + c] as usize];
-                    }
-                }
-            }
-        }
-    }
-    let tensor = TensorRef::from_array_view(([batch, 3, ph, pw], scratch.input_f32.as_slice()))?;
+    let tensor = TensorRef::from_array_view(([1, 3, ph, pw], scratch.input_f32.as_slice()))?;
     checkpoint()?;
 
     let outputs = session.run(ort::inputs!["input" => tensor])?;
@@ -879,7 +855,7 @@ pub(crate) fn run_into(
 
 pub fn run(input: &Image, session: &mut Session, native: u32) -> Result<Image> {
     let mut scratch = InferenceScratch::default();
-    let (w, h) = run_into(None, input, session, native, &mut scratch)?;
+    let (w, h) = run_into(input, session, native, &mut scratch)?;
     Ok(Image {
         w,
         h,
@@ -911,11 +887,15 @@ mod tests {
 
     #[test]
     fn migraphx_cache_file_tracks_configuration_changes() {
-        use precision::Shape::{Tile, Triplet};
+        use precision::Shape::Tile;
+        let video = precision::Shape::Video {
+            width: 544,
+            height: 544,
+        };
         let name = |shape, tuned| migraphx_cache_file(b"model-a", 70253150, 0, 24576, shape, tuned);
         let base = name(Tile, false);
-        assert_ne!(base, name(Triplet, false));
-        assert_ne!(name(Triplet, false), name(Triplet, true));
+        assert_ne!(base, name(video, false));
+        assert_ne!(name(video, false), name(video, true));
         for (bytes, hip, id, vram) in [
             (b"model-b", 70253150, 0, 24576),
             (b"model-a", 60400000, 0, 24576),

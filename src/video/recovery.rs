@@ -600,7 +600,7 @@ where
     T: FnMut(&VideoFrame, &VideoFrame),
     P: FnMut(&VideoFrame),
 {
-    let total_started = Instant::now();
+    let total_started = crate::control::ActiveTimer::now();
     check_cancelled()?;
 
     if options.transport == StreamTransport::RawVideo {
@@ -931,7 +931,7 @@ where
         });
     }
 
-    let tiles_per_frame = crate::tile_count(input_format.width, input_format.height);
+    let tiles_per_frame = runner.tiles_per_frame(input_format.width, input_format.height);
     let reliable_total = manifest.timing.reliable_total_frames;
     let seg_max_frames = manifest.output.segment_max_frames;
     let total_segments_est = reliable_total.map(|t| t.div_ceil(seg_max_frames).max(1) as u32);
@@ -961,7 +961,7 @@ where
             est.required_workspace_bytes,
             was_resumed && segments_reused > 0,
         ) {
-            persist_disk_shortage(
+            persist_interruption(
                 &job_dir,
                 &mut manifest,
                 &options.limits,
@@ -999,7 +999,7 @@ where
         );
 
         let will_init = if still::is_runtime_ready() {
-            runner.will_initialize_for(workload)
+            runner.will_initialize_for(workload, options.denoise)
         } else {
             !runner.has_active_session()
         };
@@ -1029,7 +1029,8 @@ where
         let frame_tap_cell = RefCell::new(&mut frame_tap);
         let run_counters = RefCell::new((0u64, 0u64, 0u32, None));
 
-        let mut runner_progress = |done: u32, total: u32, status: &str| {
+        let mut suspended = false;
+        let mut retry = |done: u32, total: u32, status: &str| {
             if status.starts_with("retry_") {
                 let mut m = manifest_cell.borrow_mut();
                 m.execution.fallback_count = m.execution.fallback_count.saturating_add(1);
@@ -1070,7 +1071,7 @@ where
             }
         };
 
-        let run_res = runner.run_with_stats(workload, &mut runner_progress, |engine, _report| {
+        let run_res = runner.run_with_stats(workload, options.denoise, &mut retry, |engine, _| {
             let mut m = manifest_cell.borrow_mut();
             let mut processor = UpscaleProcessor::new(
                 engine,
@@ -1102,6 +1103,7 @@ where
                 &mut on_tap,
             )?;
             let mut c = run_counters.borrow_mut();
+            suspended = attempt.suspended;
             decoder_used = attempt.decoder;
             c.0 += attempt.frames_decoded;
             c.1 += attempt.frames_processed;
@@ -1112,6 +1114,9 @@ where
 
         match run_res {
             Ok(((), provider_label, stats)) => {
+                if suspended {
+                    return suspend(&job_dir, &mut manifest, &options.limits);
+                }
                 sessions_initialized = stats.sessions_initialized;
                 cold_init_ms = stats.cold_init_duration.as_millis().min(u64::MAX as u128) as u64;
                 if !provider_label.is_empty() {
@@ -1151,7 +1156,7 @@ where
         runner.release_nvidia_session();
     }
     // --- Final Assembly Phase (single encoding + single audio mux pass) ---
-    let assembly_started = Instant::now();
+    let assembly_started = crate::control::ActiveTimer::now();
     let (encode_summary, assembly_provider) = match assemble_verified_segments(
         runtime,
         workspace,
@@ -1173,6 +1178,7 @@ where
         &mut pre_encode_tap,
     ) {
         Ok(enc) => enc,
+        Err(VideoError::SavedForLater) => return suspend(&job_dir, &mut manifest, &options.limits),
         Err(err) => {
             handle_terminal_error(
                 &job_dir,
@@ -1586,7 +1592,7 @@ where
             est.required_workspace_bytes,
             was_resumed && segments_reused > 0,
         ) {
-            persist_disk_shortage(
+            persist_interruption(
                 &job_dir,
                 &mut manifest,
                 &options.limits,
@@ -1779,7 +1785,7 @@ where
                     !manifest.segments.is_empty(),
                 ) {
                     drop(decoder);
-                    persist_disk_shortage(
+                    persist_interruption(
                         &job_dir,
                         &mut manifest,
                         &options.limits,
@@ -1826,7 +1832,7 @@ where
                 ) {
                     drop(current_writer);
                     drop(decoder);
-                    persist_disk_shortage(
+                    persist_interruption(
                         &job_dir,
                         &mut manifest,
                         &options.limits,
@@ -1909,7 +1915,7 @@ where
                 manifest.segments.len() as u32,
                 total_segments_est,
                 segments_reused,
-                1,
+                0,
                 1,
                 meter.fps(),
                 meter.eta_secs(completed_frames, reliable_total),
@@ -1920,9 +1926,11 @@ where
                 None,
             ));
 
-            if current_writer
-                .as_ref()
-                .is_some_and(|w| w.frames_written() >= seg_max_frames)
+            let save = crate::control::boundary(true);
+            if save
+                || current_writer
+                    .as_ref()
+                    .is_some_and(|w| w.frames_written() >= seg_max_frames)
             {
                 let writer = current_writer.take().unwrap();
                 on_progress(make_progress(
@@ -1950,6 +1958,9 @@ where
                         manifest.updated_at_ms = unix_now_ms();
                         save_manifest_atomic(&job_dir, &manifest, &options.limits)?;
                         segments_processed += 1;
+                        if save {
+                            return suspend(&job_dir, &mut manifest, &options.limits);
+                        }
                     }
                     Err(err) => {
                         drop(decoder);
@@ -1972,7 +1983,7 @@ where
         }
     }
 
-    let assembly_started = Instant::now();
+    let assembly_started = crate::control::ActiveTimer::now();
     let mut noop_tap = |_: &VideoFrame| {};
     let (encode, assembly_provider) = match assemble_verified_segments(
         runtime,
@@ -1995,6 +2006,7 @@ where
         &mut noop_tap,
     ) {
         Ok(e) => e,
+        Err(VideoError::SavedForLater) => return suspend(&job_dir, &mut manifest, &options.limits),
         Err(err) => {
             handle_terminal_error(
                 &job_dir,
@@ -2065,6 +2077,7 @@ where
 }
 
 struct AiAttemptCounts {
+    suspended: bool,
     decoder: String,
     frames_decoded: u64,
     frames_processed: u64,
@@ -2118,8 +2131,8 @@ where
     )
     .map_err(box_video_err)?;
 
-    let previous = if let Some(last_seg) = manifest.segments.last() {
-        let boundary = decoder
+    if let Some(last_seg) = manifest.segments.last() {
+        decoder
             .advance_to_verified_boundary(
                 last_seg.start_frame_index + last_seg.frame_count - 1,
                 last_seg.last_pts,
@@ -2127,10 +2140,7 @@ where
                 last_seg.boundary_input_frame_sha256.as_deref(),
             )
             .map_err(box_video_err)?;
-        Some(boundary)
-    } else {
-        None
-    };
+    }
 
     let mut meter = ThroughputMeter::new(cold_session);
     let mut completed_frames = manifest.completed_frames();
@@ -2138,13 +2148,14 @@ where
     let mut last_timestamp: Option<FrameTimestamp> = None;
     let mut current_writer: Option<SegmentWriter> = None;
     let mut counts = AiAttemptCounts {
+        suspended: false,
         decoder: String::new(),
         frames_decoded: 0,
         frames_processed: 0,
         segments_committed: 0,
         warm_fps: None,
     };
-    let mut window = FrameWindow::new(processor, previous);
+    let mut window = FrameWindow::default();
     let recheck_interval = options.limits.disk_recheck_interval_frames.max(1);
 
     loop {
@@ -2257,7 +2268,7 @@ where
             .map_err(box_video_err)?;
         }
 
-        let frame_start = Instant::now();
+        let frame_start = crate::control::ActiveTimer::now();
         let completed_segs = manifest.segments.len() as u32;
         let current_fps = meter.fps();
         let current_eta = meter.eta_secs(completed_frames, reliable_total);
@@ -2283,6 +2294,11 @@ where
                     false,
                     None,
                 ));
+                // Pause between inferences, outside FFmpeg I/O. Saving still needs
+                // the complete frame, including all blended tile edges.
+                if tile_done < tile_total {
+                    crate::control::boundary(true);
+                }
             };
             match window.process(processor, &input_frame, &mut on_tile) {
                 Ok(f) => f,
@@ -2364,7 +2380,7 @@ where
             manifest.segments.len() as u32,
             total_segments_est,
             segments_reused,
-            tiles_per_frame,
+            0,
             tiles_per_frame,
             meter.fps(),
             meter.eta_secs(completed_frames, reliable_total),
@@ -2375,9 +2391,11 @@ where
             None,
         ));
 
-        if current_writer
-            .as_ref()
-            .is_some_and(|w| w.frames_written() >= seg_max_frames)
+        let save = crate::control::boundary(true);
+        if save
+            || current_writer
+                .as_ref()
+                .is_some_and(|w| w.frames_written() >= seg_max_frames)
         {
             let writer = current_writer.take().unwrap();
             on_progress(make_progress(
@@ -2406,8 +2424,34 @@ where
             manifest.updated_at_ms = unix_now_ms();
             save_manifest_atomic(job_dir, manifest, &options.limits).map_err(box_video_err)?;
             counts.segments_committed += 1;
+            if save {
+                // Leave the provider loop normally so it cannot retry a deliberate stop.
+                counts.suspended = true;
+                return Ok(counts);
+            }
         }
     }
+}
+
+fn suspend<T>(
+    dir: &Path,
+    manifest: &mut VideoJobManifest,
+    limits: &VideoLimits,
+) -> Result<T, VideoError> {
+    manifest.state = VideoJobState::Resumable;
+    manifest.recovery_eligible = true;
+    manifest.last_error = None;
+    manifest.updated_at_ms = unix_now_ms();
+    save_manifest_atomic(dir, manifest, limits)?;
+    Err(VideoError::SavedForLater)
+}
+
+// Assembly can restart from the verified source segments. Never publish a partial mux.
+fn assembly_boundary() -> Result<(), VideoError> {
+    if crate::control::boundary(true) {
+        return Err(VideoError::SavedForLater);
+    }
+    check_cancelled()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2487,6 +2531,7 @@ where
     manifest.updated_at_ms = unix_now_ms();
     save_manifest_atomic(job_dir, manifest, &options.limits)?;
 
+    assembly_boundary()?;
     let mut rife_session = if manifest
         .output
         .interpolation
@@ -2575,7 +2620,7 @@ where
                     None,
                 ));
             }
-            Ok(())
+            assembly_boundary()
         };
         let mut seg_buf = Vec::new();
         for seg in &manifest.segments {
@@ -3323,7 +3368,7 @@ fn apply_cleanup_policy(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn persist_disk_shortage<F>(
+fn persist_interruption<F>(
     job_dir: &Path,
     manifest: &mut VideoJobManifest,
     limits: &VideoLimits,
@@ -3413,8 +3458,8 @@ fn handle_terminal_error<F>(
                 Some("Cancelled".into()),
             ));
         }
-        VideoError::InsufficientDiskSpace { .. } => {
-            persist_disk_shortage(
+        VideoError::InsufficientDiskSpace { .. } | VideoError::Timeout { .. } => {
+            persist_interruption(
                 job_dir,
                 manifest,
                 limits,
@@ -3474,9 +3519,14 @@ fn make_progress(
     recoverable: bool,
     message: Option<String>,
 ) -> VideoProgress {
+    let partial = if stage == VideoStage::Enhancing && frame_tiles_total > 0 {
+        f64::from(frame_tiles_done) / f64::from(frame_tiles_total)
+    } else {
+        0.0
+    };
     let progress_fraction = total_frames
         .filter(|&t| t > 0)
-        .map(|t| (completed_frames as f64 / t as f64).clamp(0.0, 1.0));
+        .map(|t| ((completed_frames as f64 + partial) / t as f64).clamp(0.0, 1.0));
     VideoProgress {
         stage,
         completed_frames,

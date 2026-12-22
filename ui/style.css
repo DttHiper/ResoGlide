@@ -350,6 +350,9 @@ progress {
 	width: clamp(60px, 16vw, 200px);
 	accent-color: var(--accent);
 }
+.frame-tiles progress {
+	width: 80px;
+}
 .file,
 .zoom-only .zoom {
 	position: absolute;
@@ -932,4 +935,74 @@ fieldset .advanced label {
 	.clip-options + .model {
 		padding-block: 12px;
 	}
+}
+
+.job-controls {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	gap: 8px;
+}
+.job-controls .stop-job,
+.job-controls .defer {
+	border-color: var(--line);
+}
+.job-controls .defer {
+	grid-area: 2 / 1 / auto / -1;
+	padding: 6px;
+}
+.mobile > .job-controls {
+	flex: 1;
+}
+.mobile .job-controls .action {
+	margin: 0;
+	width: 100%;
+}
+@media (max-width: 540px) {
+	.mobile:has(.job-controls) {
+		flex-wrap: wrap;
+		gap: 6px;
+	}
+	.mobile > .job-controls {
+		flex-basis: 100%;
+	}
+}
+
+.video-modes {
+	display: grid;
+	padding: 0;
+	gap: 6px;
+}
+.video-modes legend {
+	font-weight: 500;
+	padding: 0;
+	margin-bottom: 8px;
+}
+.video-mode {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	margin: 0;
+	padding: 10px 12px;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	cursor: pointer;
+}
+.video-modes input {
+	accent-color: var(--accent);
+	margin: 0;
+}
+.video-mode:has(:checked) {
+	border-color: var(--accent);
+	background: var(--bg);
+}
+.video-mode-name {
+	display: flex;
+	align-items: baseline;
+	flex: 1;
+	flex-wrap: wrap;
+	gap: 4px 8px;
+	justify-content: space-between;
+}
+.model.video-library {
+	padding: 8px 12px;
 }

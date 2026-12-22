@@ -1,5 +1,4 @@
-//! Streaming inference with bounded RGB buffers. RealBasicVSR consumes
-//! overlapping triplets and emits one centre frame at its original timestamp.
+//! Streaming frame-wise upscaling with bounded RGB buffers.
 //! The desktop uses the checkpointed path for all video exports.
 
 use crate::{
@@ -507,54 +506,23 @@ pub fn resolve_encoding_profile(
 }
 
 /// A single-frame source can use the same loop without decoding ahead.
-/// Temporal inference retains one previous frame and one lookahead frame.
+/// Retain one source frame to reuse identical, complete RGB results.
+#[derive(Default)]
 pub(super) struct FrameWindow {
-    temporal: bool,
-    previous: Option<Vec<u8>>,
-    pending: Option<VideoFrame>,
+    previous: Vec<u8>,
     reuse: Vec<u8>,
-    ended: bool,
-    last_static: bool,
 }
 
 impl FrameWindow {
-    pub(super) fn new(processor: &UpscaleProcessor<'_>, boundary: Option<VideoFrame>) -> Self {
-        let temporal = processor.engine.temporal;
-        Self {
-            temporal,
-            previous: boundary.filter(|_| temporal).map(|f| f.data),
-            pending: None,
-            reuse: Vec::new(),
-            ended: false,
-            last_static: false,
-        }
-    }
-
     pub(super) fn read(
         &mut self,
         source: &mut dyn FrameSource,
     ) -> Result<Option<VideoFrame>, VideoError> {
-        if self.ended {
-            return Ok(None);
-        }
-        let current = match self.pending.take() {
-            Some(frame) => Some(frame),
-            None => source.next_frame_into(&mut self.reuse)?,
-        };
-        if self.temporal && current.is_some() {
-            self.pending = source.next_frame_into(&mut self.reuse)?;
-            self.ended = self.pending.is_none();
-        }
-        Ok(current)
+        source.next_frame_into(&mut self.reuse)
     }
 
-    // Two overlapping static windows have identical model inputs. Compare
-    // original bytes before scene-cut substitution, never just the centre.
-    fn repeated(&mut self, rgb: &[u8]) -> bool {
-        let still = self.temporal
-            && self.previous.as_deref().is_none_or(|left| left == rgb)
-            && self.pending.as_ref().is_none_or(|right| right.data == rgb);
-        std::mem::replace(&mut self.last_static, still) && still
+    fn repeated(&self, rgb: &[u8]) -> bool {
+        self.previous == rgb
     }
 
     pub(super) fn process(
@@ -572,7 +540,8 @@ impl FrameWindow {
                 &mut processor.resized_buf
             };
             if !output.is_empty() {
-                let tiles = crate::tile_count(frame.format.width, frame.format.height);
+                let dims = (frame.format.width, frame.format.height);
+                let tiles = processor.engine.tiles_per_frame(dims);
                 report(tiles, tiles, processor.engine.provider());
                 check_cancelled()?;
                 return VideoFrame::new(
@@ -583,29 +552,13 @@ impl FrameWindow {
                 .map(|f| (f, true));
             }
         }
-        let rgb = frame.data.as_slice();
-        let neighbours = self.temporal.then(|| {
-            [
-                self.previous.as_deref(),
-                self.pending.as_ref().map(|f| f.data.as_slice()),
-            ]
-            .map(|other| {
-                other
-                    .filter(|bytes| !super::rife::is_scene_cut_or_identical(rgb, bytes))
-                    .unwrap_or(rgb)
-            })
-        });
         processor
-            .process_window(frame, neighbours, report)
+            .process_frame_ref(frame, report)
             .map(|f| (f, false))
     }
 
     pub(super) fn recycle(&mut self, data: Vec<u8>) {
-        self.reuse = if self.temporal {
-            self.previous.replace(data).unwrap_or_default()
-        } else {
-            data
-        };
+        self.reuse = std::mem::replace(&mut self.previous, data);
     }
 }
 
@@ -657,25 +610,11 @@ impl<'a> UpscaleProcessor<'a> {
         frame: &VideoFrame,
         on_tile: &mut dyn FnMut(u32, u32, &str),
     ) -> Result<VideoFrame, VideoError> {
-        let neighbours = self.engine.temporal.then_some([frame.data.as_slice(); 2]);
-        self.process_window(frame, neighbours, on_tile)
-    }
-
-    fn process_window(
-        &mut self,
-        frame: &VideoFrame,
-        neighbours: Option<[&[u8]; 2]>,
-        on_tile: &mut dyn FnMut(u32, u32, &str),
-    ) -> Result<VideoFrame, VideoError> {
         check_cancelled()?;
-        if neighbours.is_some_and(|pair| pair.iter().any(|rgb| rgb.len() != frame.data.len())) {
-            return Err(VideoError::FrameContract("Invalid temporal context".into()));
-        }
         let ts = frame.timestamp;
         let in_dims = (frame.format.width, frame.format.height);
 
         let scaled_dims = match self.engine.frame_rgb_into(
-            neighbours,
             &frame.data,
             in_dims,
             self.scale,
@@ -901,7 +840,7 @@ where
     let workload = (input_format.width, input_format.height, workload_frames);
 
     let will_init = if still::is_runtime_ready() {
-        runner.will_initialize_for(workload)
+        runner.will_initialize_for(workload, options.denoise)
     } else {
         !runner.has_active_session()
     };
@@ -911,7 +850,7 @@ where
             0,
             reliable_total,
             0,
-            crate::tile_count(input_format.width, input_format.height),
+            runner.tiles_per_frame(input_format.width, input_format.height),
             None,
             None,
             String::new(),
@@ -920,10 +859,10 @@ where
     }
 
     let model_id = runner.model_spec().id.to_string();
-    let tiles_per_frame = crate::tile_count(input_format.width, input_format.height);
+    let tiles_per_frame = runner.tiles_per_frame(input_format.width, input_format.height);
     let progress_cell = RefCell::new(&mut on_progress);
 
-    let mut runner_progress = |done: u32, total: u32, status: &str| {
+    let mut retry = |done: u32, total: u32, status: &str| {
         if status.starts_with("retry_") {
             (progress_cell.borrow_mut())(VideoProgress::simple(
                 VideoStage::FallbackRetry,
@@ -939,7 +878,7 @@ where
         }
     };
 
-    let run_result = runner.run_with_stats(workload, &mut runner_progress, |engine, _report| {
+    let run_result = runner.run_with_stats(workload, options.denoise, &mut retry, |engine, _| {
         let mut tapped = 0;
         let mut attempt = |kind: Option<super::HwAccelKind>| -> crate::Result<AttemptOutcome> {
             let decode_cfg = DecodeConfig {
@@ -1157,7 +1096,7 @@ where
         ))));
     }
 
-    let mut window = FrameWindow::new(&processor, None);
+    let mut window = FrameWindow::default();
     while let Some(input_frame) = window.read(source.as_mut()).map_err(box_video_err)? {
         check_cancelled().map_err(box_video_err)?;
         let (out_frame, _) = {
@@ -1430,30 +1369,13 @@ mod tests {
     }
 
     #[test]
-    fn static_reuse_requires_identical_context_and_a_completed_window() {
-        let mut window = FrameWindow {
-            temporal: true,
-            previous: None,
-            pending: None,
-            reuse: Vec::new(),
-            ended: false,
-            last_static: false,
-        };
-        let a = vec![12, 23, 34];
-        let b = vec![12, 23, 35];
+    fn static_reuse_requires_identical_input() {
+        let mut window = FrameWindow::default();
+        let a = vec![1, 2, 3];
         assert!(!window.repeated(&a));
         window.recycle(a.clone());
         assert!(window.repeated(&a));
-        let ts = FrameTimestamp::from_pts(0, Some(0), Rational::new(1, 30).unwrap(), Some(1));
-        window.pending = Some(VideoFrame::new(FrameFormat::rgb24(1, 1), ts, b.clone()).unwrap());
-        assert!(!window.repeated(&a));
-        window.pending = None;
-        assert!(!window.repeated(&b));
-        window.recycle(b.clone());
-        assert!(!window.repeated(&b));
-        assert!(window.repeated(&b));
-        window.temporal = false;
-        assert!(!window.repeated(&b));
+        assert!(!window.repeated(&[1, 2, 4]));
     }
 
     #[test]

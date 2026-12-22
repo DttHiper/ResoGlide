@@ -9,7 +9,7 @@ on:
       tag:
         description: Existing release tag (select the same tag as the workflow ref)
         required: true
-        default: v1.3.4
+        default: v1.4.0
 
 permissions:
   contents: read
@@ -115,15 +115,23 @@ jobs:
           echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
 
           cat > release-notes.md <<'EOF'
-          ## Update detection
+          ## Pause and resume
 
-          - Running a newer local build no longer hides available updates in the installed app.
-          - Local builds keep their update settings and temporary installer files separate.
+          - Pause and resume images, animations, videos and batches. Tiled video frames show progress between tiles.
+          - Choose **Save and resume later** for a video. Wait for the save confirmation, then reopen the same source to continue. Verified segments also survive an encoding timeout.
+          - Video upscaling offers **Fast** (AnimeVideo-v3, default) and **Quality** (General-x4v3) at 2× or 4×. Download your preferred model in **Manage models** or import the verified weights offline.
+          - The app prepares an installed video model and the selected image model in the background to shorten the wait for compatible jobs.
 
-          ## Güncelleme denetimi
+          **Before updating**, finish any saved RealBasicVSR jobs in the previous version. They cannot resume with the new models.
 
-          - Daha yeni bir yerel sürüm açıldığında kurulu uygulama artık mevcut güncellemeleri göstermeye devam eder.
-          - Yerel sürümler güncelleme ayarlarını ve geçici kurulum dosyalarını ayrı tutar.
+          ## Duraklatma ve devam etme
+
+          - Görsel, animasyon, video ve toplu işlemleri duraklatıp sürdürebilirsiniz. Parçalara bölünen video karelerinde kare içi ilerlemeyi de görebilirsiniz.
+          - Videolarda **Kaydet ve daha sonra devam et** seçeneğini kullanın. Kayıt onayını bekleyin. Devam etmek için aynı videoyu yeniden açın. Kodlama zaman aşımına uğrarsa doğrulanmış bölümler korunur.
+          - Videoları 2× veya 4× büyütürken **Hızlı** (AnimeVideo-v3, varsayılan) veya **Kaliteli** (General-x4v3) modunu seçebilirsiniz. Tercih ettiğiniz modeli **Modelleri yönet** bölümünden indirin veya çevrimdışı içe aktarın.
+          - Uygulama, uyumlu işlemlerde ilk beklemeyi kısaltmak için kurulu bir video modelini ve seçili görsel modelini açılışta arka planda hazırlar.
+
+          **Güncellemeden önce** kaydedilmiş RealBasicVSR işlerinizi önceki sürümde tamamlayın. Bu işler yeni modellerle sürdürülemez.
 
           ## Downloads · İndirme
 
@@ -134,7 +142,7 @@ jobs:
           | Debian / Ubuntu x64 | `ResoGlide-Linux-x64.deb` |
           | Fedora / RHEL x64 | `ResoGlide-Linux-x64.rpm` |
 
-          [Installation and GPU setup](https://github.com/DttHiper/ResoGlide/blob/v1.3.4/README.md) · [Kurulum ve GPU ayarları](https://github.com/DttHiper/ResoGlide/blob/v1.3.4/README.tr.md)
+          [Installation and GPU setup](https://github.com/DttHiper/ResoGlide/blob/v1.4.0/README.md) · [Kurulum ve GPU ayarları](https://github.com/DttHiper/ResoGlide/blob/v1.4.0/README.tr.md)
 
           ### SHA-256
 

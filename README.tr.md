@@ -33,7 +33,9 @@
 
 - **Hesap gerekmez.** ResoGlide telemetri verisi toplamaz, dosyalarınızı buluta göndermez ve model, GPU çalışma zamanı veya güncelleme indirmeden önce onayınızı ister.
 - **Durağan görseller ve animasyonlar** — PNG, JPEG, 24 bit BMP, GIF ve WebP (durağan veya hareketli) dosyalarını işleyebilirsiniz. Kaydırıcıyla önceki ve sonraki hâllerini karşılaştırabilir veya en fazla 100 dosyayı sıraya alabilirsiniz. İşlem sırası ve geçmişi bilgisayarınızda saklanır.
-- **Video çalışma alanı** — MP4, MOV, WebM ve MKV videolarını 2× veya 4× büyütebilir, **RIFE v4.25 Lite** ile ara kare üreterek kare hızını 120 FPS’ye kadar çıkarabilirsiniz (CFR ve VFR). Videoları yalnızca **RealBasicVSR** büyütür. Donanım hızlandırma çalışmazsa aynı modeller CPU üzerinde çalışabilir. Ses korunur ve beklenmedik kesintilerden sonra kayıpsız kontrol noktalarından devam edebilirsiniz. VideoToolbox, NVDEC/NVENC, QSV, AMF ve VA-API desteği donanımınıza bağlıdır.
+- **Video çalışma alanı** — MP4, MOV, WebM ve MKV videolarını 2× veya 4× büyütebilir, **RIFE v4.25 Lite** ile ara kare üreterek kare hızını 120 FPS’ye kadar çıkarabilirsiniz (CFR ve VFR). Donanım hızlandırma çalışmazsa aynı modeller CPU üzerinde çalışabilir. Ses korunur ve beklenmedik kesintilerden sonra kayıpsız kontrol noktalarından devam edebilirsiniz. VideoToolbox, NVDEC/NVENC, QSV, AMF ve VA-API desteği donanımınıza bağlıdır.
+- **Büyütme modu** — **Hızlı** (AnimeVideo-v3) varsayılan seçenektir. **Kaliteli** (General-x4v3) ince dokulara öncelik verir ve daha uzun sürebilir. İki model de her kareyi ayrı işler. Hareketli sahnelerde ayrıntılar kareden kareye değişebilir.
+- **Duraklatma ve devam etme** — Görsel, animasyon, video veya toplu işlem ilk güvenli adımda duraklar. Kare parçalara bölünüyorsa ikinci sayaç kare içindeki ilerlemeyi gösterir. Büyütme, işlenen parça veya tek seferde işlenen kare tamamlanınca duraklar. Devam etmek için uygulamayı açık tutun. Videolarda **Kaydet ve daha sonra devam et** seçeneğini kullanırsanız **Kontrol noktası kaydedildi** mesajından sonra uygulamayı kapatabilirsiniz. Aynı kaynak videoyu açıp **Devam et** düğmesine basın ve ilk kayıt yolunu onaylayın. Kayıt sırasında geçerli kare tamamlanır ve işlenen kareler diskte korunur. RIFE ile ara kare üretimi dahil son birleştirme aşaması baştan çalışır. Son kodlama zaman aşımına uğrarsa doğrulanmış bölümlerden devam etmek için kaynağı yeniden açın.
 - **Yapay zekâ modelleri** — Görselleri ve animasyonları büyütmek için üç FP32 Real-ESRGAN ONNX modeli (`x4plus Anime 6B`, `x2plus`, `x4plus`), videolarda ara kare üretmek için **RIFE v4.25 Lite** (`rife_v4.25_lite.onnx`) kullanılır.
 - **Donanım hızlandırma** — **Otomatik**, **GPU + CPU** ve **Yalnızca CPU** modları arasında seçim yapabilirsiniz. ResoGlide Windows’ta DirectML, Apple Silicon’da Core ML, Linux’ta CUDA, TensorRT, MIGraphX veya OpenVINO kullanır.
 
@@ -62,8 +64,9 @@ macOS sürümü henüz Apple’ın güvenlik denetiminden (notarization) geçmed
 
 ### Modeller ve video araçları
 
-- **Modeller** — **Modelleri yönet** ekranından görseller için Real-ESRGAN, video büyütme için **RealBasicVSR**, ara kare üretimi için **RIFE v4.25 Lite** indirin. Videoda iki işlemi birlikte yapmak için iki video modeli de gerekir. Elinizdeki modelleri çevrimdışı olarak da içe aktarabilirsiniz. ResoGlide her modelin dosya boyutunu ve SHA-256 değerini doğrular. Modeller kurulum paketine dahil değildir.
-- **Video büyütme** — Çevrimdışı içe aktarmak için adı `52f77c2c.pth` ile biten [OpenMMLab REDS 150k dosyasını](https://github.com/open-mmlab/mmagic/tree/main/configs/real_basicvsr) kullanın. ResoGlide birbirini izleyen üç kareyi birlikte işler. 2× için 4× çıktıyı yeniden boyutlandırır. Uzun videolar CPU’da yavaş işlenebilir. Real-ESRGAN veya klasik hareket telafisi kullanan eski işleri yeniden başlatın.
+- **İlk işlem** — ResoGlide açılırken önce Hızlı, kurulu değilse Kaliteli modun modelini ve seçili görsel modelini arka planda hazırlamayı dener. Uyumlu bir ilk işlem bu oturumu kullanabilir. Kullanılmayan oturumlar hazırlıktan iki dakika sonra serbest bırakılır. RIFE gerektiğinde başlatılır. Açılışta model indirilmez.
+- **Modeller** — **Modelleri yönet** ekranından kullanacağınız modeli indirin veya çevrimdışı içe aktarın. Büyütme ve ara kare üretimini birlikte kullanacaksanız seçtiğiniz büyütme modeliyle **RIFE v4.25 Lite** gerekir. ResoGlide dosya boyutunu ve SHA-256 değerini doğrular. Kurulum paketinde model ağırlıkları yoktur.
+- **Video büyütme** — Çevrimdışı kurulum için [Real-ESRGAN v0.2.5.0](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0) sürümündeki `realesr-animevideov3.pth` veya `realesr-general-x4v3.pth` dosyasını seçin. 2× için uygulama 4× çıktıyı küçültür. Kayıtlı işler kendi modelleriyle devam eder. Artık desteklenmeyen bir modelle kaydettiğiniz işler için yeni bir dışa aktarım başlatın.
 - **Video işleme** — `ffmpeg` ve `ffprobe` araçlarının aynı sürümünü (6.0 veya üzeri) kurun. Windows veya Linux için [FFmpeg Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases) sayfasından sürüm numaralı bir `win64` veya `linux64` arşivi seçin. Apple Silicon’da [Homebrew](https://formulae.brew.sh/formula/ffmpeg) kullanın. **Ayarlar → Bağımlılık kurulumu** ekranından kurulumu denetleyebilir veya `ffmpeg` dosyasını elle seçebilirsiniz. `--enable-nonfree` seçeneğiyle derlenen sürümler desteklenmez. Görselleri ve animasyonları FFmpeg olmadan da işleyebilirsiniz.
 
 ### GPU ile donanım hızlandırma
@@ -86,11 +89,11 @@ ResoGlide ekran kartını, sürücüyü, kurulu CUDA kitaplıklarını (12.8 ve 
 
 Değişikliğin geçerli olması için ResoGlide’ı kapatıp yeniden açın. Geri dönmek için **Varsayılan CPU’ya dön** seçeneğine tıklayın. ResoGlide doğrulanmış CUDA dosyalarını çevrimdışı kullanım için saklar.
 
-### NVIDIA, AMD ve Intel ekran kartlarında RealBasicVSR
+### NVIDIA, AMD ve Intel ekran kartlarında video büyütme
 
 Video kareleri toplamda en az 24 parçaya bölündüğünde **Otomatik** ve **GPU + CPU** seçenekleri, seçilen ekran kartında farklı ayarları karşılaştırabilir. Linux’ta CUDA, desteklenen NVIDIA hassasiyet modlarını sınar. DirectML farklı bir grafik optimizasyon düzeyini, MIGraphX ek çekirdek ayarlarını, OpenVINO ise OpenCL hız sınırlamasını kaldırmayı dener. Bu son üç seçenek FP32’yi korur. Kullanılabilir seçenekler kurulu çalışma zamanına ve sürücüye bağlıdır.
 
-İlk işlem daha uzun sürebilir. ResoGlide cihazda üç hareketli test dizisi oluşturur. Bir ayarın seçilmesi için ortanca işlem süresi en az %10 kısalmalıdır. Her örnekte varsayılan çıktıya göre 8 bitlik kanal farkı en fazla 1, RMS farkı en fazla 0,25 olabilir. Yeni oturum aynı örnek sonuçlarını ve gereken hız kazancını sağlayamazsa ResoGlide varsayılan ayarlarla yeniden dener. Bu kontroller her videoda piksel eşitliğini veya hız artışını garanti etmez.
+İlk işlem daha uzun sürebilir. ResoGlide cihazda üç test deseni oluşturur. Bir ayarın seçilmesi için ortanca işlem süresi en az %10 kısalmalıdır. Her örnekte varsayılan çıktıya göre 8 bitlik kanal farkı en fazla 1, RMS farkı en fazla 0,25 olabilir. Yeni oturum aynı örnek sonuçlarını ve gereken hız kazancını sağlayamazsa ResoGlide varsayılan ayarlarla yeniden dener. Bu kontroller her videoda piksel eşitliğini veya hız artışını garanti etmez.
 
 ### NVIDIA ekran kartlarında otomatik hassasiyet seçimi (Linux)
 

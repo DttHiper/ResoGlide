@@ -68,7 +68,7 @@ fn lanczos3(x: f64) -> f64 {
 /// Reusable separable Lanczos-3 downscaler for `scale < native_scale` tiles.
 /// Caches 1D tap tables and scratch buffers across all tiles and frames.
 #[derive(Default)]
-struct Lanczos3Scratch {
+pub(crate) struct Lanczos3Scratch {
     x_taps: AxisTaps,
     y_taps: AxisTaps,
     horiz: Vec<f32>,
@@ -76,7 +76,14 @@ struct Lanczos3Scratch {
 }
 
 impl Lanczos3Scratch {
-    fn resize_rgb(&mut self, src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> &[u8] {
+    pub(crate) fn resize_rgb(
+        &mut self,
+        src: &[u8],
+        src_w: u32,
+        src_h: u32,
+        dst_w: u32,
+        dst_h: u32,
+    ) -> &[u8] {
         self.x_taps.ensure(src_w, dst_w);
         self.y_taps.ensure(src_h, dst_h);
         let sw = src_w as usize;
@@ -128,11 +135,11 @@ impl Lanczos3Scratch {
 /// repeated heap allocations during animation and streaming video enhancement.
 #[derive(Default)]
 pub(crate) struct TileScratch {
-    denoised: Vec<u8>,
+    pub(crate) denoised: Vec<u8>,
     padded: Vec<u8>,
     tile_rgb: Vec<u8>,
     strip: Vec<u8>,
-    lanczos: Lanczos3Scratch,
+    pub(crate) lanczos: Lanczos3Scratch,
     pub(crate) inference: InferenceScratch,
 }
 

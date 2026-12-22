@@ -23,7 +23,7 @@ fn photo_models(dir: &Path) {
 }
 #[test]
 fn batch_rejects_video_models() {
-    for id in ["realbasicvsr", "rife"] {
+    for id in ["animevideov3", "general-x4v3", "rife"] {
         assert!(settings(id, 2).batch_spec().is_err());
     }
     assert!(settings("x2plus", 2).batch_spec().is_ok());
@@ -207,7 +207,7 @@ fn serial_export_failure_cancel_retry_and_collision() {
     fs::write(&first, b"original").unwrap();
     let shared = Mutex::new(q);
     let store = history::Store(root.join("history"));
-    run(&shared, &lib, &out, |r| {
+    run(&shared, &lib, &out, None, |r| {
         store.append(vec![r]).unwrap();
     })
     .unwrap();
@@ -235,7 +235,7 @@ fn serial_export_failure_cancel_retry_and_collision() {
     q.restore(records[0].clone(), &lib).unwrap();
     assert_eq!(q.jobs.len(), 3);
     let shared = Mutex::new(q);
-    run(&shared, &lib, &out, |r| {
+    run(&shared, &lib, &out, None, |r| {
         store.append(vec![r]).unwrap();
     })
     .unwrap();
@@ -283,39 +283,33 @@ fn serial_export_failure_cancel_retry_and_collision() {
 
 #[test]
 #[ignore = "Requires pinned models and ONNX Runtime"]
-fn mixed_benchmark() {
+fn restored_batch_exports_stills_and_preserves_animation_timing() {
     let _guard = serial_test();
     let temp = tempfile::tempdir().unwrap();
-    let measurement = env::var_os("RESOGLIDE_BATCH").map(PathBuf::from);
-    let full = measurement.is_some();
-    let root = measurement.unwrap_or_else(|| temp.path().to_owned());
-    resoglide_core::reset();
-    if !full {
-        small(&root, "astronaut.png");
-        small(&root, "coffee.png");
-        // Two 1x1 indexed frames with distinct delays and a finite loop.
-        let mut gif =
-            b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff\x21\xff\x0bNETSCAPE2.0\x03\x01\x02\0\0"
-                .to_vec();
-        for delay in [6, 10] {
-            gif.extend([
-                33, 249, 4, 0, delay, 0, 0, 0, 44, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 68, 1, 0,
-            ]);
-        }
-        gif.push(59);
-        let path = root.join("balloon.gif");
-        fs::write(&path, gif).unwrap();
-        let Input::Animation(c) = animation::open(&path).unwrap() else {
-            panic!()
-        };
-        c.save(&root.join("balloon.webp"), true, |_, _| {}).unwrap();
+    let root = temp.path();
+    small(root, "astronaut.png");
+    small(root, "coffee.png");
+    // Two 1x1 indexed frames with distinct delays and a finite loop.
+    let mut gif =
+        b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff\x21\xff\x0bNETSCAPE2.0\x03\x01\x02\0\0"
+            .to_vec();
+    for delay in [6, 10] {
+        gif.extend([
+            33, 249, 4, 0, delay, 0, 0, 0, 44, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 68, 1, 0,
+        ]);
     }
-    let lib = fixture(&root);
-    photo_models(&root);
+    gif.push(59);
+    let path = root.join("balloon.gif");
+    fs::write(&path, gif).unwrap();
+    let Input::Animation(c) = animation::open(&path).unwrap() else {
+        panic!()
+    };
+    c.save(&root.join("balloon.webp"), true, |_, _| {}).unwrap();
+    let lib = fixture(root);
+    photo_models(root);
     let out = root.join("out");
     fs::create_dir(&out).unwrap();
     let mut q = Queue::default();
-    let start = Instant::now();
     q.add(
         ["astronaut.png", "coffee.png", "balloon.gif", "balloon.webp"]
             .map(|name| root.join(name))
@@ -332,43 +326,30 @@ fn mixed_benchmark() {
         q.edit(
             Edit::Configure {
                 id: Some(id),
-                settings: Some(Settings {
-                    auto: full,
-                    ..settings(model, scale)
-                }),
+                settings: Some(settings(model, scale)),
             },
             &lib,
         )
         .unwrap();
     }
-    if !full {
-        let dir = root.join("batch");
-        q.store = Queue::load(dir.clone(), &lib).unwrap().store;
-        q.save().unwrap();
-        drop(q);
-        q = Queue::load(dir, &lib).unwrap();
-        assert!(q.recovered && !q.running);
-    }
+    let dir = root.join("batch");
+    q.store = Queue::load(dir.clone(), &lib).unwrap().store;
+    q.save().unwrap();
+    drop(q);
+    q = Queue::load(dir, &lib).unwrap();
+    assert!(q.recovered && !q.running);
     let shared = Mutex::new(q);
     let mut records = vec![];
-    run(&shared, &lib, &out, |r| records.push(r)).unwrap();
+    run(&shared, &lib, &out, None, |r| records.push(r)).unwrap();
     assert_eq!(records.len(), 4);
     assert!(records[2].gif && records[3].frames > 0 && !records[3].gif);
-    eprintln!("Queue elapsed {:?}", start.elapsed());
     for job in shared.into_inner().unwrap().jobs {
         assert_eq!(job.state, Completed, "{}", job.error);
         assert_eq!(job.done, job.total);
         let (w, h) = match animation::open(Path::new(&job.output)).unwrap() {
             Input::Still(i) => (i.width(), i.height()),
             Input::Animation(c) => {
-                assert_eq!(
-                    c.delays,
-                    if full {
-                        [60, 100, 140].repeat(4)
-                    } else {
-                        vec![60, 100]
-                    }
-                );
+                assert_eq!(c.delays, [60, 100]);
                 assert_eq!(c.plays, 3);
                 (c.w, c.h)
             }
@@ -376,14 +357,6 @@ fn mixed_benchmark() {
         assert_eq!(
             (w, h),
             (job.w * job.settings.scale, job.h * job.settings.scale)
-        );
-        eprintln!(
-            "{} {w}x{h} {} frames {}ms {} bytes {}",
-            job.name,
-            job.frames.max(1),
-            job.elapsed,
-            fs::metadata(&job.output).unwrap().len(),
-            job.provider
         );
     }
 }
@@ -641,4 +614,68 @@ fn abrupt_exit_after_publication_never_replays() {
             .ends_with("a-2x (2).png")
     );
     assert_eq!(fs::read(root.join("a-2x.png")).unwrap(), b"published");
+}
+
+#[test]
+fn pause_batch_survives_skipping_a_file_and_wakes_on_cancel_all() {
+    use resoglide_core::control::{Command, Session, request};
+    let _guard = serial_test();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let lib = fixture(root);
+    let mut q = Queue {
+        shared: settings("anime", 2),
+        running: true,
+        ..Queue::default()
+    };
+    q.add(
+        vec![small(root, "first.png"), small(root, "second.png")],
+        &lib,
+    )
+    .unwrap();
+    let state = Shared::new(q);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let session = Session::start(false, move |id, state| {
+        let _ = tx.send((id, state));
+    })
+    .unwrap();
+    let (id, _) = rx.recv().unwrap();
+    assert!(request(id, Command::Pause));
+    std::thread::scope(|scope| {
+        let shared = &state;
+        let library = &lib;
+        scope.spawn(move || {
+            assert_eq!(rx.recv().unwrap().1, "pausing");
+            for index in 0..2 {
+                assert_eq!(
+                    rx.recv_timeout(std::time::Duration::from_secs(5))
+                        .unwrap()
+                        .1,
+                    "paused"
+                );
+                let mut q = shared.lock().unwrap();
+                assert_eq!(q.jobs[index].state, Processing);
+                let id = if index == 0 {
+                    assert_eq!(q.jobs[1].state, Pending);
+                    Some(q.jobs[0].id)
+                } else {
+                    assert_eq!(q.jobs[0].state, Cancelled);
+                    None
+                };
+                q.change(|next| next.edit(Edit::Cancel { id }, library))
+                    .unwrap();
+            }
+        });
+        run(&state, &lib, root, None, |_| {}).unwrap();
+    });
+    drop(session);
+    assert!(
+        state
+            .lock()
+            .unwrap()
+            .jobs
+            .iter()
+            .all(|j| j.state == Cancelled)
+    );
+    resoglide_core::reset();
 }
