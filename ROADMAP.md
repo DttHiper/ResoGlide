@@ -2,6 +2,10 @@
 
 Official targets are **macOS Apple Silicon (arm64)**, **Windows x64**, and **Linux x64**.
 
+## v1.3.4
+
+- Local builds keep separate update records so running a newer development build no longer hides an available update in an installed copy.
+
 ## v1.3.3
 
 - Windows x64 uses DirectML as its only GPU provider for inference. Earlier CUDA selections are ignored. CPU fallback and FFmpeg hardware codecs remain available.

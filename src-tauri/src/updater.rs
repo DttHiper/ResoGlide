@@ -1049,7 +1049,7 @@ pub fn download_and_verify_artifact<R: Runtime>(
 }
 
 /// Isolated local persistence for updater preferences, version floor and install recovery markers.
-/// Stored strictly under `app_local_data_dir/updates/` without touching history, models or jobs.
+/// Stored in the build's update directory without touching history, models or jobs.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PendingInstall {
     pub target_version: String,
@@ -1124,12 +1124,18 @@ pub struct UpdateStore(pub PathBuf);
 
 impl UpdateStore {
     pub fn local<R: Runtime>(app: &AppHandle<R>) -> Reply<Self> {
-        Ok(Self(
-            app.path()
-                .app_local_data_dir()
-                .map_err(|_| "update_io:")?
-                .join("updates"),
-        ))
+        let data = app.path().app_local_data_dir().map_err(|_| "update_io:")?;
+        Ok(Self::for_build(&data, current_platform_capability(app)))
+    }
+
+    fn for_build(data: &Path, capability: PlatformCapability) -> Self {
+        // A loose executable must never advance the install's version floor
+        // or clean up an installer staged by the installed application.
+        Self(data.join(if capability.self_update_supported {
+            "updates"
+        } else {
+            "updates-local"
+        }))
     }
 
     pub fn root(&self) -> &Path {

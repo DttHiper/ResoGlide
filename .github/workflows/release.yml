@@ -9,7 +9,7 @@ on:
       tag:
         description: Existing release tag (select the same tag as the workflow ref)
         required: true
-        default: v1.3.3
+        default: v1.3.4
 
 permissions:
   contents: read
@@ -115,15 +115,15 @@ jobs:
           echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
 
           cat > release-notes.md <<'EOF'
-          ## GPU acceleration on Windows x64
+          ## Update detection
 
-          - ResoGlide uses DirectML for GPU inference on Windows. Previous CUDA selections are ignored. CPU fallback remains available.
-          - Linux still supports CUDA and TensorRT.
+          - Running a newer local build no longer hides available updates in the installed app.
+          - Local builds keep their update settings and temporary installer files separate.
 
-          ## Windows x64’te GPU hızlandırma
+          ## Güncelleme denetimi
 
-          - ResoGlide, Windows’ta yapay zekâ işlemlerini GPU’da çalıştırmak için DirectML kullanır. Önceki CUDA seçimleri yok sayılır. Gerektiğinde işlem CPU’da devam eder.
-          - Linux’ta CUDA ve TensorRT desteği devam eder.
+          - Daha yeni bir yerel sürüm açıldığında kurulu uygulama artık mevcut güncellemeleri göstermeye devam eder.
+          - Yerel sürümler güncelleme ayarlarını ve geçici kurulum dosyalarını ayrı tutar.
 
           ## Downloads · İndirme
 
@@ -134,7 +134,7 @@ jobs:
           | Debian / Ubuntu x64 | `ResoGlide-Linux-x64.deb` |
           | Fedora / RHEL x64 | `ResoGlide-Linux-x64.rpm` |
 
-          [Installation and GPU setup](https://github.com/DttHiper/ResoGlide/blob/v1.3.3/README.md) · [Kurulum ve GPU ayarları](https://github.com/DttHiper/ResoGlide/blob/v1.3.3/README.tr.md)
+          [Installation and GPU setup](https://github.com/DttHiper/ResoGlide/blob/v1.3.4/README.md) · [Kurulum ve GPU ayarları](https://github.com/DttHiper/ResoGlide/blob/v1.3.4/README.tr.md)
 
           ### SHA-256
 

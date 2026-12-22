@@ -1100,6 +1100,31 @@ fn unavailable_endpoints_and_offline_behavior() {
 }
 
 #[test]
+fn local_build_does_not_hide_an_available_windows_update() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = |bundle| {
+        UpdateStore::for_build(
+            tmp.path(),
+            evaluate_platform_capability(Some("windows-x86_64"), "packaged", bundle, None),
+        )
+    };
+    let installed = store(Some(BundleType::Nsis));
+    let local = store(None);
+    let old = Version::new(1, 3, 2);
+    let new = Version::new(1, 3, 3);
+    assert_eq!(installed.root(), tmp.path().join("updates"));
+    installed.reconcile_startup(&old).unwrap();
+    local.reconcile_startup(&new).unwrap();
+    assert_eq!(local.load().unwrap().highest_version(), Some(new.clone()));
+    let floor = installed.load().unwrap().highest_version();
+    assert_eq!(floor.as_ref(), Some(&old));
+    assert_eq!(
+        compare_versions(&old, floor.as_ref(), &new),
+        VersionDecision::UpdateAvailable
+    );
+}
+
+#[test]
 fn fresh_installs_check_at_launch_and_upgrades_preserve_opt_out() {
     let tmp = tempfile::tempdir().unwrap();
     let store = UpdateStore(tmp.path().join("updates"));
