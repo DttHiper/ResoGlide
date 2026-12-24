@@ -1632,7 +1632,8 @@ impl FfmpegFrameEncoder {
                             actual.update(ticks.to_le_bytes());
                         }
                         if let Some(interp) = &interpolator {
-                            interp.check_pts(v, n, pts)?;
+                            let diff = interp.check_pts(v, n, pts)?;
+                            max_pts_diff = Some(max_pts_diff.map_or(diff, |prev| prev.max(diff)));
                         }
                         if check_bounded_pts
                             && let Some(enc_ts) = timestamps.get(n as usize)
@@ -1951,7 +1952,8 @@ pub fn build_encode_args_for_transport(
     audio_plan: Option<&AudioMuxPlan>,
     transport: StreamTransport,
 ) -> Vec<OsString> {
-    let has_audio = audio_source_path.is_some() && audio_plan.is_some_and(|plan| !plan.is_silent());
+    let has_source =
+        audio_source_path.is_some() && audio_plan.is_some_and(AudioMuxPlan::needs_source);
     let mut args = vec![
         OsString::from("-nostdin"),
         OsString::from("-hide_banner"),
@@ -1959,7 +1961,7 @@ pub fn build_encode_args_for_transport(
         OsString::from("error"),
         OsString::from("-y"),
         OsString::from("-protocol_whitelist"),
-        OsString::from(if has_audio { "pipe,file" } else { "pipe" }),
+        OsString::from(if has_source { "pipe,file" } else { "pipe" }),
     ];
 
     if let MediaAccelMode::PreferHardware(k) = accel_mode
@@ -2003,7 +2005,7 @@ pub fn build_encode_args_for_transport(
         ]);
     }
 
-    if has_audio && let Some(src) = audio_source_path {
+    if has_source && let Some(src) = audio_source_path {
         args.push(OsString::from("-i"));
         args.push(safe_input_arg(src));
         args.push(OsString::from("-map"));
@@ -2014,14 +2016,34 @@ pub fn build_encode_args_for_transport(
     }
 
     if let Some(plan) = audio_plan
-        && has_audio
+        && has_source
     {
         plan.append_ffmpeg_args(1, &mut args);
     } else {
         args.push(OsString::from("-an"));
     }
 
-    args.extend([OsString::from("-sn"), OsString::from("-dn")]);
+    if let Some(plan) = audio_plan.filter(|p| has_source && !p.subtitles.is_empty()) {
+        for (n, sub) in plan.subtitles.iter().enumerate() {
+            args.extend([
+                "-map".into(),
+                format!("1:{}", sub.index).into(),
+                format!("-c:s:{n}").into(),
+                "copy".into(),
+                format!("-disposition:s:{n}").into(),
+                sub.disposition().into(),
+            ]);
+            if let Some(lang) = &sub.language {
+                args.extend([
+                    format!("-metadata:s:s:{n}").into(),
+                    format!("language={lang}").into(),
+                ]);
+            }
+        }
+    } else {
+        args.push("-sn".into());
+    }
+    args.push("-dn".into());
 
     if transport == StreamTransport::Nut {
         let tb = time_base.reduce();
@@ -2103,6 +2125,23 @@ pub(crate) fn verify_encoded_output(
     let mut max_av_offset_diff: Option<f64> = None;
 
     if let Some(plan) = &config.audio_plan {
+        if plan.subtitles.len() != verified.subtitles.len()
+            || plan
+                .subtitles
+                .iter()
+                .zip(&verified.subtitles)
+                .any(|(a, b)| {
+                    a.codec != b.codec
+                        || a.default != b.default
+                        || a.forced != b.forced
+                        || a.language.as_deref().unwrap_or("und")
+                            != b.language.as_deref().unwrap_or("und")
+                })
+        {
+            return Err(VideoError::VerificationFailed(
+                "Subtitle streams or dispositions changed".into(),
+            ));
+        }
         let out_video_start = verified.primary_video.start_time_secs.unwrap_or(0.0);
         let src_video_start = config.source_video_start_secs.unwrap_or(0.0);
 

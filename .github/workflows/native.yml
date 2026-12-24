@@ -191,8 +191,8 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then python_bin=python; fi
           "$python_bin" -B scripts/test_license_audit.py
           "$python_bin" -B scripts/license_audit.py check --target "$host"
-      # The local Core ML comparison also requires a separate RIFE checkpoint.
-      - run: cargo test --workspace --release --locked -- --include-ignored --skip video_upscalers_coreml_vs_cpu
+      # The Core ML comparison and the two-hour FFmpeg check run manually.
+      - run: cargo test --workspace --release --locked -- --include-ignored --skip video_upscalers_coreml_vs_cpu --skip two_hour_resume_and_final_frame
       - name: Check packaged discovery offline without developer overrides
         shell: bash
         run: |

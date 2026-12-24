@@ -38,15 +38,13 @@ export function processorLabel(p: Processor, tr: boolean, compact = false) {
 export function processorHint(p: Processor, tr: boolean) {
 	if (p === "gpu")
 		return tr
-			? "Uyumlu GPU hızlandırmasını yeğler, gerekirse CPU’ya geçer."
+			? "Önce GPU’yu dener. Gerekirse CPU’ya geçer."
 			: "Prefers compatible GPU acceleration with CPU fallback.";
 	if (p === "cpu")
-		return tr
-			? "GPU sağlayıcılarını kaydetmeden yalnızca CPU kullanır."
-			: "Uses CPU without registering GPU providers.";
+		return tr ? "GPU hızlandırmasını kapatır." : "Turns off GPU acceleration.";
 	return tr
-		? "Doğrulanmış yürütme stratejisini seçer."
-		: "Selects the verified execution strategy.";
+		? "Model ve donanıma göre GPU veya CPU seçer."
+		: "Chooses GPU or CPU based on the model and hardware.";
 }
 export type Job = {
 	attempt: number;

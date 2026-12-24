@@ -140,6 +140,7 @@
 .warning {
 	border-left: 3px solid #e77845;
 	white-space: normal;
+	overflow-wrap: anywhere;
 	color: var(--ink);
 	padding-left: 8px;
 }
@@ -231,16 +232,6 @@
 	}
 }
 @media (max-width: 530px) {
-	header strong {
-		display: none;
-	}
-	main header {
-		gap: 2px;
-		padding: 0 8px;
-	}
-	header button {
-		padding: 0 5px;
-	}
 	.batch-foot {
 		font-size: 12px;
 	}

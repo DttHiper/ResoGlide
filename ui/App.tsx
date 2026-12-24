@@ -2,6 +2,13 @@ import { Setup } from "./Setup";
 import { firstLaunch, complete } from "./setupState";
 import { GpuChoice } from "./GpuRuntime";
 import { Updates } from "./Updates";
+import {
+	BudgetView,
+	useBudget,
+	SavedJobs,
+	VideoQueue,
+	type VideoEntry,
+} from "./VideoJobs";
 import { VideoOptions } from "./Video";
 import {
 	initialVideo,
@@ -49,6 +56,9 @@ import {
 	ListOrdered,
 	PanelsTopLeft,
 	SlidersHorizontal,
+	X,
+	Play,
+	Columns2,
 	ArrowRight,
 	Download,
 	Cpu,
@@ -93,7 +103,19 @@ async function preview(after: boolean) {
 	return URL.createObjectURL(new Blob([data], { type: "image/png" }));
 }
 export default function App() {
-	const [tr, setTr] = useState(navigator.language.startsWith("tr"));
+	const [tr, setTr] = useState(() => {
+		try {
+			const locale = localStorage.getItem("resoglide.language");
+			if (locale === "tr" || locale === "en") return locale === "tr";
+		} catch {}
+		return navigator.language.startsWith("tr");
+	});
+	function switchLanguage() {
+		setTr(!tr);
+		try {
+			localStorage.setItem("resoglide.language", tr ? "en" : "tr");
+		} catch {}
+	}
 	const t = (en: string, turkish: string) => (tr ? turkish : en);
 	const [theme, setTheme] = useState(() => {
 		try {
@@ -115,9 +137,22 @@ export default function App() {
 	}, [theme]);
 	const [info, setInfo] = useState<Info>();
 	const video = info?.video;
-	const [discard, setDiscard] = useState("");
 	const [jobs, setJobs] = useState<Job[]>([]);
+	const [videos, setVideos] = useState<VideoEntry[]>([]);
+	const [serial, setSerial] = useState(false);
 	const [plan, setPlan] = useState(initialVideo);
+	const position = useRef(0);
+	const [sample, setSample] = useState<{
+		start: number;
+		ids: VideoModel[];
+		key: number;
+	}>();
+	function closeSample() {
+		if (sample) {
+			setSample(undefined);
+			void invoke("close_preview").catch((e) => setError(String(e)));
+		}
+	}
 	const [result, setResult] = useState<{
 		w: number;
 		h: number;
@@ -201,14 +236,25 @@ export default function App() {
 	const [error, setError] = useState("");
 	const [panel, setPanel] = useState(false);
 	const drawer = useRef<HTMLButtonElement>(null);
+	const [jobView, setJobView] = useState(true);
+	const jobCount = new Set([...jobs, ...videos].map((job) => job.id)).size;
+	const showJobs = jobCount > 0 && jobView;
 	const firstOption = useRef<HTMLButtonElement>(null);
+	function showQueue() {
+		setJobView(true);
+		setPanel(true);
+	}
 	useEffect(() => {
-		if (panel) {
-			if (video)
-				document.querySelector<HTMLElement>("aside fieldset select")?.focus();
-			else firstOption.current?.focus();
-		}
-	}, [panel, video]);
+		if (!panel || !drawer.current?.offsetWidth) return;
+		if (document.activeElement?.closest(".inspector-switch")) return;
+		const field = document.querySelector(
+			"aside.shown > fieldset:not([hidden])",
+		);
+		if (showJobs)
+			field?.querySelector<HTMLElement>(".video-jobs > summary")?.focus();
+		else if (video) field?.querySelector("select")?.focus();
+		else firstOption.current?.focus();
+	}, [panel, video, showJobs]);
 	const [details, setDetails] = useState(false);
 	const loading = queue.problem === "queue_loading:";
 	const busy = loading || phase !== "idle";
@@ -229,6 +275,7 @@ export default function App() {
 	useEffect(() => () => URL.revokeObjectURL(before), [before]);
 	useEffect(() => () => URL.revokeObjectURL(after), [after]);
 	function clear() {
+		closeSample();
 		setDeferred(false);
 		setAfter("");
 		setResult(undefined);
@@ -308,24 +355,46 @@ export default function App() {
 		}
 		setHover(false);
 		void perform("opening", async () => {
-			const file = await invoke<Info | Queue | null>("open_image", {
-				dropId,
-				batch,
-				initial: queue.version
-					? queue.shared
-					: {
-							model: current?.id ?? "anime",
-							...encodingOptions,
-							...(!video && valid ? axes : nativeSize),
-							scale: photoScale,
-							auto: processor !== "cpu",
-							processor,
-							format: "auto",
-							denoise,
-							compact,
-						},
-			});
+			const file = await invoke<Info | Queue | { videos: VideoEntry[] } | null>(
+				"open_image",
+				{
+					dropId,
+					videoOptions:
+						video && validPlan
+							? { settings: videoSettings(), plan }
+							: {
+									settings: {
+										...videoSettings(),
+										...nativeSize,
+										model: videoModel,
+										scale: videoScale,
+										format: "mp4",
+									},
+									plan: initialVideo,
+								},
+					batch,
+					initial: queue.version
+						? queue.shared
+						: {
+								model: current?.id ?? "anime",
+								...encodingOptions,
+								...(!video && valid ? axes : nativeSize),
+								scale: photoScale,
+								auto: processor !== "cpu",
+								processor,
+								format: "auto",
+								denoise,
+								compact,
+							},
+				},
+			);
 			if (!file) return;
+			if ("videos" in file) {
+				setVideos(file.videos);
+				setBatch(false);
+				showQueue();
+				return;
+			}
 			if ("jobs" in file) {
 				update(file);
 				setPanel(false);
@@ -333,19 +402,19 @@ export default function App() {
 				return;
 			}
 			clear();
+			setJobView(false);
 			setInfo(undefined);
 			setBefore("");
+			position.current = 0;
 			setPanel(false);
 			setAxes(nativeSize);
 			setFormat(file.gif ? "gif" : file.delays.length ? "webp" : "png");
-			setJobs([]);
-			setDiscard("");
+
 			if (file.video) {
 				setPlan(initialVideo);
 				setFormat(file.video.formats[0]?.ext ?? "");
 				setBefore(`${convertFileSrc("before", "clip")}?${Date.now()}`);
 				setInfo(file);
-				setJobs(await invoke<Job[]>("video_jobs"));
 				return;
 			}
 			setBefore(await preview(false));
@@ -356,6 +425,7 @@ export default function App() {
 	openRef.current = open;
 	useEffect(() => {
 		const events = [
+			listen<VideoEntry[]>("video-queue", ({ payload }) => setVideos(payload)),
 			listen<[number, ControlState | "ended"]>(
 				"media-control",
 				({ payload: [id, state] }) => {
@@ -408,7 +478,8 @@ export default function App() {
 			if (
 				e.key === "Escape" &&
 				!document.querySelector("dialog[open]") &&
-				drawer.current?.offsetWidth
+				drawer.current?.getAttribute("aria-expanded") === "true" &&
+				drawer.current.offsetWidth
 			) {
 				setPanel(false);
 				drawer.current.focus();
@@ -422,10 +493,9 @@ export default function App() {
 	}, []);
 	const targetW = video && !plan.spatial ? info.w : width;
 	const targetH = video && !plan.spatial ? info.h : height;
-	const ready =
+	const validPlan =
 		video &&
 		compatible(video, plan, format, targetW, targetH) &&
-		videoModelsReady(plan, upscaler?.status === "ready", rifeReady) &&
 		(!plan.spatial ||
 			(valid &&
 				Math.max(info.w, info.h) * scale <= 7680 &&
@@ -433,15 +503,105 @@ export default function App() {
 					axes.height == null ||
 					Math.round((width * info.h) / info.w) === height ||
 					Math.round((height * info.w) / info.h) === width)));
+	const [budgetRevision, recheck] = useState(0);
+	const budget = useBudget(
+		validPlan ? before : "",
+		plan,
+		format,
+		targetW,
+		targetH,
+		budgetRevision,
+	);
+	const installed = videoModelsReady(
+		plan,
+		upscaler?.status === "ready",
+		rifeReady,
+	);
+	const ready = validPlan && installed && budget?.fits;
 	useEffect(() => {
-		if (!video || phase !== "processing" || paused) return;
+		invoke<VideoEntry[]>("video_queue", { action: "list" })
+			.then((rows) => {
+				setVideos(rows);
+				if (rows.some((r) => r.status !== "done")) setPanel(true);
+			})
+			.catch((e) => setError(String(e)));
+		invoke<Job[]>("video_jobs")
+			.then((items) => {
+				setJobs(items);
+				if (items.length) setPanel(true);
+			})
+			.catch((e) => setError(String(e)));
+	}, []);
+	useEffect(() => {
+		if ((!video && !serial) || phase !== "processing" || paused) return;
 		const timer = setInterval(
 			() => setElapsed((performance.now() - started.current) / 1000),
 			500,
 		);
 		return () => clearInterval(timer);
-	}, [video, phase, paused]);
-	function runVideo(resume?: string) {
+	}, [video, serial, phase, paused]);
+	function videoSettings() {
+		return {
+			...axes,
+			...encodingOptions,
+			scale,
+			auto: processor !== "cpu",
+			processor,
+			format,
+			compact,
+			denoise: 0,
+			model: plan.spatial ? videoModel : "rife",
+		};
+	}
+	function saveSubtitle(index: number, queued?: string) {
+		void perform("saving", async () => {
+			const path = await invoke<string | null>("save_subtitle", {
+				index,
+				queued,
+			});
+			if (path) {
+				setSaved(path);
+				setDetails(true);
+			}
+		});
+	}
+	function videoQueue(action: string, id?: string) {
+		const run = action === "run";
+		void perform(run ? "processing" : "opening", async () => {
+			if (run) {
+				setSerial(true);
+				setJobView(true);
+				setDetails(false);
+				setStep("Inspecting");
+				setProgress([0, 0, ""]);
+				setElapsed(0);
+			}
+			try {
+				const rows = await invoke<VideoEntry[]>("video_queue", {
+					action,
+					id,
+					settings: videoSettings(),
+					plan,
+				});
+				setVideos(rows);
+				if (!run && rows.length > videos.length) showQueue();
+				if (run && rows.some((r) => r.status === "stopped")) setDeferred(true);
+			} finally {
+				setSerial(false);
+				if (run) showQueue();
+				recheck((n) => n + 1);
+				if (run) {
+					setProgress([0, 0, ""]);
+					setJobs(await invoke<Job[]>("video_jobs"));
+				}
+			}
+		});
+	}
+	function runVideo(resume?: string, relink = false) {
+		if (resume && !relink && videos.some((row) => row.id === resume)) {
+			videoQueue("run", resume);
+			return;
+		}
 		void perform("processing", async () => {
 			clear();
 			setDetails(false);
@@ -449,6 +609,23 @@ export default function App() {
 			setElapsed(0);
 			setStep("Inspecting");
 			try {
+				if (resume) {
+					const next = await invoke<Info | null>("open_checkpoint", {
+						id: resume,
+						relink,
+					});
+					if (!next) return;
+					setInfo(next);
+					position.current = 0;
+					setBefore(`${convertFileSrc("before", "clip")}?${Date.now()}`);
+					setAxes(nativeSize);
+					setPlan(initialVideo);
+					setFormat(next.video?.formats[0]?.ext ?? "");
+					if (relink) {
+						showQueue();
+						return;
+					}
+				}
 				const out = await invoke<
 					| {
 							provider: string;
@@ -460,30 +637,22 @@ export default function App() {
 					| { checkpoint: true }
 					| null
 				>("process_video", {
-					settings: {
-						...axes,
-						...encodingOptions,
-						scale,
-						auto: processor !== "cpu",
-						processor,
-						format,
-						compact,
-						denoise: 0,
-						model: plan.spatial ? videoModel : "rife",
-					},
+					settings: videoSettings(),
 					plan: { ...plan, resume },
 				});
 				if (out && "checkpoint" in out) {
 					setDeferred(true);
 					setProgress([0, 0, ""]);
-					setPanel(true);
+					showQueue();
 				} else if (out) {
+					setJobView(false);
 					setSaved(out.path);
 					setResult(out);
 					setAfter(`${convertFileSrc("after", "clip")}?${Date.now()}`);
 					setProgress([0, 0, out.provider]);
 				}
 			} finally {
+				recheck((n) => n + 1);
 				setJobs(await invoke<Job[]>("video_jobs"));
 			}
 		});
@@ -527,8 +696,31 @@ export default function App() {
 			}
 		});
 	}
+	const availableVideo = videoModes.filter((mode) =>
+		models.some((m) => m.id === mode.id && m.status === "ready"),
+	);
+	function compareVideo() {
+		const start = Math.min(
+			position.current,
+			Math.max(0, (video?.duration ?? Infinity) - 2),
+		);
+		const ids = availableVideo.map((m) => m.id);
+		void perform("preview", async () => {
+			clear();
+			setPanel(false);
+			const providers = await invoke<string[]>("preview_video", {
+				start,
+				models: ids,
+				settings: videoSettings(),
+			});
+			setSample({ start, ids, key: Date.now() });
+			setProgress([0, 0, providers.join(" / ")]);
+		});
+	}
+	const sampleUrl = (key: string) =>
+		`${convertFileSrc(key, "clip")}?${sample?.key}`;
 	const canDefer =
-		!!video &&
+		(!!video || serial) &&
 		phase === "processing" &&
 		step !== "Finalizing" &&
 		step !== "Completed";
@@ -549,11 +741,12 @@ export default function App() {
 	const state = {
 		batch: "",
 		opening: t("Reading media", "Dosya okunuyor"),
-		processing: video
-			? `${stage(step, tr)} · ${clock(elapsed)}`
-			: total
-				? t("Enhancing", "İyileştiriliyor")
-				: t("Preparing model and image", "Model ve görsel hazırlanıyor"),
+		processing:
+			video || serial
+				? `${stage(step, tr)} · ${clock(elapsed)}`
+				: total
+					? t("Enhancing", "İyileştiriliyor")
+					: t("Preparing model and image", "Model ve görsel hazırlanıyor"),
 		preview: t("Preparing preview", "Önizleme hazırlanıyor"),
 		saving: t("Exporting", "Dışa aktarılıyor"),
 		cancelling: t("Cancelling", "İptal ediliyor"),
@@ -567,12 +760,41 @@ export default function App() {
 						? t("Ready to export", "Kayda hazır")
 						: t("Ready", "Hazır"),
 	}[phase];
+	function exportHint() {
+		if (!info || busy || showJobs) return "";
+		if (!video) {
+			if (!valid)
+				return t("Check the output dimensions", "Çıktı boyutlarını kontrol et");
+			return !after && current?.status !== "ready"
+				? t("Select an installed model", "Kurulu bir model seç")
+				: "";
+		}
+		if (!video.formats.length)
+			return t("No compatible output format", "Uygun çıktı biçimi yok");
+		if (!validPlan)
+			return t(
+				"Check output size and FPS",
+				"Çıktı boyutunu ve FPS değerini kontrol et",
+			);
+		if (!installed)
+			return t("Install the required model", "Gerekli modeli kur");
+		if (!budget)
+			return t("Checking disk space…", "Disk alanı kontrol ediliyor…");
+		if ("error" in budget)
+			return t("Disk estimate unavailable", "Disk alanı hesaplanamadı");
+		return budget.fits
+			? ""
+			: t("Insufficient disk space", "Diskte yeterli alan yok");
+	}
+	const blockedReason = exportHint();
+	const statusLabel = status && phase !== "cancelling" ? status : state;
 	const action =
 		phase === "processing" ||
 		phase === "opening" ||
+		(phase === "preview" && !!video) ||
 		phase === "saving" ||
 		phase === "cancelling" ? (
-			<div className={controls ? "job-controls" : undefined}>
+			<div className={controls ? "job-controls" : "cancel-action"}>
 				{controls}
 				<button
 					type="button"
@@ -587,6 +809,27 @@ export default function App() {
 					{t("Cancel", "İptal")}
 				</button>
 			</div>
+		) : showJobs && videos.some((row) => row.status !== "done") ? (
+			<button
+				type="button"
+				className="action"
+				disabled={busy}
+				onClick={() => videoQueue("run")}
+			>
+				<Play aria-hidden />
+				{t("Run queue", "Kuyruğu başlat")}
+			</button>
+		) : showJobs ? (
+			<button
+				type="button"
+				className="back-settings"
+				onClick={() => {
+					setJobView(false);
+					setPanel(true);
+				}}
+			>
+				<SlidersHorizontal /> {t("Show settings", "Ayarları göster")}
+			</button>
 		) : (
 			<button
 				type="button"
@@ -631,13 +874,16 @@ export default function App() {
 	return (
 		<main data-theme={["system", "light", "dark"][theme]}>
 			<header>
-				<img src={icon} alt="" />
+				<img src={icon} width="32" height="32" alt="" />
 				<strong>ResoGlide</strong>
 				<span className="crumb">
 					{batch ? t("Batch", "Toplu işlem") : t("Workspace", "Çalışma alanı")}
 				</span>
 				<button
 					className="push switch-view"
+					aria-label={
+						batch ? t("Workspace", "Tekli işlem") : t("Batch", "Toplu işlem")
+					}
 					type="button"
 					disabled={busy}
 					onClick={() => {
@@ -697,20 +943,26 @@ export default function App() {
 				</button>
 				<button
 					type="button"
-					title="Türkçe / English"
-					onClick={() => setTr(!tr)}
+					className="language-switch"
+					title={tr ? "Switch to English" : "Türkçeye geç"}
+					aria-label={tr ? "TR · Switch to English" : "EN · Türkçeye geç"}
+					onClick={switchLanguage}
 				>
 					<Languages />
 					{tr ? "TR" : "EN"}
 				</button>
 				<Updates
+					jobs={jobs}
+					videos={videos}
 					theme={theme}
 					setTheme={setTheme}
 					setup={openSetup}
 					gpu={gpu}
 					tr={tr}
 					busy={busy || managing || history || !!setup || queue.running}
-					queued={blocksUpdate(queue)}
+					queued={
+						blocksUpdate(queue) || videos.some((row) => row.status !== "done")
+					}
 				/>
 			</header>
 			{history && (
@@ -752,17 +1004,45 @@ export default function App() {
 						{info ? (
 							<>
 								<div className="file">
-									<span>{info.name}</span>
-									{info.w} × {info.h}
+									<span title={info.name}>{info.name}</span>
+									{sample && (
+										<>
+											<span className="sample-time">{clock(sample.start)}</span>
+											<button type="button" onClick={closeSample}>
+												{t("Close preview", "Önizlemeyi kapat")}
+											</button>
+										</>
+									)}
+									<span className="file-size">
+										{info.w} × {info.h}
+									</span>
 								</div>
 								<Viewer
-									key={before + after}
+									key={before + after + (sample?.key ?? "")}
+									position={sample ? undefined : position}
+									sampleLabel={
+										sample
+											? sample.ids[0] === "animevideov3"
+												? t("Fast", "Hızlı")
+												: t("Quality", "Kaliteli")
+											: undefined
+									}
+									third={
+										sample?.ids.length === 2 ? sampleUrl("quality") : undefined
+									}
+									initialTime={sample ? 0 : position.current}
 									track={info}
 									video={!!video}
 									busy={busy || managing || history || !!setup}
 									t={t}
-									before={before}
-									after={after}
+									before={sample ? sampleUrl("sample") : before}
+									after={
+										sample
+											? sampleUrl(
+													sample.ids[0] === "animevideov3" ? "fast" : "quality",
+												)
+											: after
+									}
 									w={result?.w ?? (after ? width : info.w)}
 									h={result?.h ?? (after ? height : info.h)}
 								/>
@@ -788,145 +1068,157 @@ export default function App() {
 							</div>
 						)}
 					</section>
-					<aside className={panel ? "shown" : ""}>
-						<h2>
-							<SlidersHorizontal />
-							{settings}
-						</h2>
-						<fieldset key={deferred ? "deferred" : before} disabled={busy}>
+					<aside
+						id="inspector"
+						className={panel ? "shown" : ""}
+						aria-label={showJobs ? t("Video jobs", "Video işleri") : settings}
+					>
+						<div className="inspector-head">
+							{jobCount ? (
+								<div className="inspector-switch">
+									<button
+										type="button"
+										aria-pressed={!showJobs}
+										onClick={() => setJobView(false)}
+									>
+										<SlidersHorizontal />
+										{settings}
+									</button>
+									<button
+										type="button"
+										aria-pressed={showJobs}
+										onClick={() => setJobView(true)}
+									>
+										<ListOrdered />
+										{t("Jobs", "İşler")} · {jobCount}
+									</button>
+								</div>
+							) : (
+								<h2>
+									<SlidersHorizontal />
+									{settings}
+								</h2>
+							)}
+							<button
+								type="button"
+								className="push drawer-close"
+								aria-label={t("Close panel", "Paneli kapat")}
+								onClick={() => {
+									setPanel(false);
+									drawer.current?.focus();
+								}}
+							>
+								<X />
+							</button>
+						</div>
+						<fieldset hidden={!showJobs} disabled={busy}>
+							<VideoQueue
+								rows={videos}
+								t={t}
+								action={videoQueue}
+								saveSubtitle={saveSubtitle}
+							/>
+							<SavedJobs
+								jobs={jobs}
+								t={t}
+								models={models}
+								open={runVideo}
+								manage={() => setManaging(true)}
+								discard={(id) =>
+									void perform("preview", async () =>
+										setJobs(await invoke<Job[]>("video_jobs", { discard: id })),
+									)
+								}
+							/>
+						</fieldset>
+						<fieldset hidden={showJobs} key={before} disabled={busy}>
 							{video && (
-								<>
-									{jobs.map((j) => (
-										<div key={j.id} className="recover">
-											<b>
-												{t("Checkpoint", "Kontrol noktası")} · {j.frames}{" "}
-												{t("frames", "kare")}
-											</b>
-											<small>
-												{j.resume && <>{j.model} · </>}
-												{j.path}
-											</small>
-											{!j.resume && (
-												<small>
-													{t(
-														"This job cannot resume. Start a new export.",
-														"Bu iş sürdürülemiyor. Yeni bir dışa aktarım başlat.",
-													)}
-												</small>
-											)}
-											{j.resume && (
-												<>
-													<small>
-														{t(
-															"Choose the original save path to resume.",
-															"Devam etmek için ilk kayıt yolunu seç.",
-														)}
-													</small>
-													<button type="button" onClick={() => runVideo(j.id)}>
-														{t("Resume", "Devam et")}
-													</button>
-												</>
-											)}
-											{discard === j.id ? (
-												<>
-													<small>
-														{t(
-															"Delete checkpoint files only?",
-															"Yalnızca kontrol noktası dosyaları silinsin mi?",
-														)}
-													</small>
-													<button type="button" onClick={() => setDiscard("")}>
-														{t("Cancel", "İptal")}
-													</button>
-													<button
-														type="button"
-														onClick={() =>
-															void perform("preview", async () => {
-																setJobs(
-																	await invoke<Job[]>("video_jobs", {
-																		discard: j.id,
-																	}),
-																);
-																setDiscard("");
-															})
-														}
-													>
-														{t("Delete", "Sil")}
-													</button>
-												</>
-											) : (
-												<button type="button" onClick={() => setDiscard(j.id)}>
-													{t("Discard", "Vazgeç")}
-												</button>
-											)}
-										</div>
-									))}
-									<VideoOptions
-										v={video}
-										t={t}
-										p={plan}
-										rifeReady={rifeReady}
-										manageModels={() => setManaging(true)}
-										change={(p) => {
-											setPlan(p);
-											clear();
-										}}
-									/>
-								</>
+								<VideoOptions
+									format={format}
+									saveSubtitle={saveSubtitle}
+									v={video}
+									t={t}
+									p={plan}
+									rifeReady={rifeReady}
+									manageModels={() => setManaging(true)}
+									change={(p) => {
+										setPlan(p);
+										clear();
+									}}
+								/>
 							)}
 							{(!video || plan.spatial) && (
 								<>
 									{video ? (
-										<fieldset className="video-modes">
-											<legend>{t("Upscaling mode", "Büyütme modu")}</legend>
-											{videoModes.map((mode) => (
-												<label
-													className="video-mode"
-													key={mode.id}
-													htmlFor={mode.id}
-												>
-													<input
-														type="radio"
-														id={mode.id}
-														name="video-model"
-														value={mode.id}
-														checked={videoModel === mode.id}
-														onChange={() => {
-															setVideoModel(mode.id);
-															clear();
-														}}
-													/>
-													<span className="video-mode-name">
-														{t(mode.en, mode.tr)} <small>{mode.name}</small>
-													</span>
-												</label>
-											))}
+										<>
 											<button
-												className="model video-library"
 												type="button"
-												aria-haspopup="dialog"
-												onClick={() => setManaging(true)}
+												className="preview-button"
+												disabled={!availableVideo.length || !valid || !!sample}
+												onClick={compareVideo}
 											>
-												<Layers />
-												<span>
-													{t("Manage models", "Modelleri yönet")}
-													{upscaler?.status !== "ready" && (
-														<small role="status">
-															{upscaler?.status === "invalid"
-																? t(
-																		"Verification failed",
-																		"Doğrulama başarısız",
-																	)
-																: t(
-																		"Selected model not installed",
-																		"Seçili model kurulu değil",
-																	)}
-														</small>
-													)}
-												</span>
-												<ChevronRight className="push" />
+												<Columns2 />
+												{t("Compare 2 seconds", "2 saniyeyi karşılaştır")}
 											</button>
-										</fieldset>
+											{availableVideo.length === 1 && (
+												<small>
+													{t(
+														"Preview uses the installed model. Install both to compare modes.",
+														"Önizleme kurulu modeli kullanır. İki modu karşılaştırmak için diğerini de kur.",
+													)}
+												</small>
+											)}
+											<fieldset className="video-modes">
+												<legend>{t("Upscaling mode", "Büyütme modu")}</legend>
+												{videoModes.map((mode) => (
+													<label
+														className="video-mode"
+														key={mode.id}
+														htmlFor={mode.id}
+													>
+														<input
+															type="radio"
+															id={mode.id}
+															name="video-model"
+															value={mode.id}
+															checked={videoModel === mode.id}
+															onChange={() => {
+																setVideoModel(mode.id);
+																clear();
+															}}
+														/>
+														<span className="video-mode-name">
+															{t(mode.en, mode.tr)} <small>{mode.name}</small>
+														</span>
+													</label>
+												))}
+												<button
+													className="model video-library"
+													type="button"
+													aria-haspopup="dialog"
+													onClick={() => setManaging(true)}
+												>
+													<Layers />
+													<span>
+														{t("Manage models", "Modelleri yönet")}
+														{upscaler?.status !== "ready" && (
+															<small role="status">
+																{upscaler?.status === "invalid"
+																	? t(
+																			"Verification failed",
+																			"Doğrulama başarısız",
+																		)
+																	: t(
+																			"Selected model not installed",
+																			"Seçili model kurulu değil",
+																		)}
+															</small>
+														)}
+													</span>
+													<ChevronRight className="push" />
+												</button>
+											</fieldset>
+										</>
 									) : (
 										<button
 											className="model"
@@ -1079,7 +1371,7 @@ export default function App() {
 										</select>
 									</label>
 									<label>
-										{t("Video codecs", "Video kodekleri")}
+										{t("Video encoding", "Video kodlama")}
 										<select
 											value={plan.software ? "cpu" : "auto"}
 											onChange={(e) => {
@@ -1117,7 +1409,43 @@ export default function App() {
 											</select>
 										</label>
 									)}
-									{!ready && (
+									<div className="queue-add">
+										<button
+											type="button"
+											disabled={!ready}
+											onClick={() => videoQueue("add")}
+										>
+											<ListOrdered />
+											{t("Add to video queue", "Video kuyruğuna ekle")}
+										</button>
+										<button
+											type="button"
+											disabled={!validPlan || !installed}
+											onClick={() => videoQueue("more")}
+										>
+											{t("Choose more videos…", "Başka videolar seç…")}
+										</button>
+										<small>
+											{t(
+												"Additional videos use these settings and a folder you choose.",
+												"Diğer videolara bu ayarlar uygulanır. Kayıt klasörünü sen seçersin.",
+											)}
+										</small>
+									</div>
+									{validPlan && (
+										<BudgetView
+											budget={budget}
+											t={t}
+											refresh={() => recheck((n) => n + 1)}
+											choose={() =>
+												void perform("preview", async () => {
+													await invoke("video_destination", { format });
+													recheck((n) => n + 1);
+												})
+											}
+										/>
+									)}
+									{!validPlan && (
 										<small role="alert">
 											{!video.formats.length
 												? t(
@@ -1235,54 +1563,73 @@ export default function App() {
 								{info?.alpha && format !== "gif"
 									? t("Alpha preserved · ", "Saydamlık korunur · ")
 									: ""}
-								{t(
-									"Choose location on export",
-									"Kayıt konumunu dışa aktarırken seç",
-								)}
+								{(!video ||
+									!budget ||
+									!("destination" in budget) ||
+									!budget.destination) &&
+									t(
+										"Choose location on export",
+										"Kayıt konumunu dışa aktarırken seç",
+									)}
 							</small>
 						</fieldset>
-						<div className="bottom">{action}</div>
+						<div className="bottom">
+							{blockedReason && <small role="status">{blockedReason}</small>}
+							{action}
+						</div>
 					</aside>
 					<div className="mobile">
 						<button
 							type="button"
 							ref={drawer}
+							aria-controls="inspector"
 							aria-expanded={panel}
 							onClick={() => setPanel(!panel)}
 						>
 							<SlidersHorizontal />
-							{video && !plan.spatial ? "FPS" : `${scale}×`} ·{" "}
-							{format.toUpperCase()}
+							{panel ? (
+								t("Close panel", "Paneli kapat")
+							) : showJobs && videos.length ? (
+								t("Video queue", "Video kuyruğu")
+							) : showJobs && jobs.length ? (
+								t("Saved videos", "Kayıtlı videolar")
+							) : (
+								<>
+									{video && !plan.spatial ? "FPS" : `${scale}×`} ·{" "}
+									{format.toUpperCase()}
+								</>
+							)}
 						</button>
 						{action}
+						{blockedReason && <small role="status">{blockedReason}</small>}
 					</div>
 					<footer>
 						<button
 							type="button"
 							aria-expanded={details}
+							title={t("Processing details", "İşlem ayrıntıları")}
+							aria-label={`${t("Processing details", "İşlem ayrıntıları")} · ${statusLabel}`}
 							onClick={() => setDetails(!details)}
 						>
 							<ChevronUp
 								style={{ transform: details ? "rotate(180deg)" : "" }}
 							/>
-							<span role="status">
-								{status && phase !== "cancelling" ? status : state}
-							</span>
-							{video && busy && total === 0 && done > 0 && (
+							<span role="status">{statusLabel}</span>
+							{(video || serial) && busy && total === 0 && done > 0 && (
 								<span>
 									{done} {t("frames", "kare")}
 								</span>
 							)}
 							{total > 0 && phase !== "opening" && (
 								<>
-									{animated && !encoding && info && (
+									{!serial && animated && !encoding && info && (
 										<span>
 											{t("Frame", "Kare")}{" "}
 											{Math.ceil((done * info.delays.length) / total)}/
 											{info.delays.length}
 										</span>
 									)}
-									{video && t("Frames", "Kareler")} {done}/{total}
+									{(video || serial) && t("Frames", "Kareler")} {done}/{total}
 									{busy && remaining > 0 && (
 										<span>
 											≈ {remaining} {t("s left", "sn kaldı")}
@@ -1432,7 +1779,7 @@ export default function App() {
 					tr={tr}
 					gpuOnly={setup === "gpu"}
 					onGpuChange={(gpu) => setHardware((h) => h && { ...h, gpu })}
-					toggle={() => setTr(!tr)}
+					toggle={switchLanguage}
 					models={models}
 					hardware={hardware}
 					refresh={async () => {

@@ -12,6 +12,8 @@ pub mod checkpoint;
 pub mod enhance;
 mod interpolate;
 pub use interpolate::FrameRateEnhancement;
+pub const MAX_INTERPOLATION_FPS: u64 = 120;
+pub const MAX_VIDEO_SECONDS: u64 = 7200;
 pub mod nut;
 pub mod probe;
 pub mod process;
@@ -20,6 +22,8 @@ mod rife;
 pub mod runtime;
 pub mod segment;
 pub mod stream;
+mod subtitle;
+pub use subtitle::export_subtitle;
 pub mod workspace;
 
 pub use audio::{
@@ -41,7 +45,8 @@ pub use enhance::{
 pub use recovery::{
     CheckpointedPipelineSummary, RecoveryEligibility, RecoveryOptions, RecoveryReport,
     ResumableEnhanceSummary, enhance_video_resumable, enhance_video_resumable_inspecting,
-    inspect_job_recovery, resume_video_job, run_checkpointed_pipeline,
+    inspect_job_recovery, measure_duration, planned_frames, resume_video_job,
+    run_checkpointed_pipeline, segment_length, video_timing,
 };
 pub use segment::{SegmentReader, SegmentWriter, select_checkpoint_codec};
 pub use workspace::{
@@ -51,8 +56,8 @@ pub use workspace::{
 };
 
 pub use probe::{
-    AudioStreamInfo, ColorMetadata, FieldOrder, FrameRateMode, PacketTiming, VideoMetadata,
-    VideoStreamInfo, detect_container_signature, inspect_video, parse_probe_json,
+    AudioStreamInfo, ColorMetadata, FieldOrder, FrameRateMode, PacketTiming, Subtitle,
+    VideoMetadata, VideoStreamInfo, detect_container_signature, inspect_video, parse_probe_json,
     probe_packet_timestamps, probe_packet_timestamps_bounded, validate_decodable,
     validate_input_file,
 };
@@ -496,15 +501,15 @@ pub struct VideoLimits {
 impl Default for VideoLimits {
     fn default() -> Self {
         Self {
-            max_input_bytes: u64::MAX,       // No default video input size cap
-            max_width: 7680,                 // up to 8K side (bounded by max_frame_pixels)
-            max_height: 7680,                // up to 8K side
-            max_frame_pixels: 36_000_000,    // aligns with still::MAX_OUTPUT (36 MP)
-            max_frame_bytes: 128 << 20,      // 128 MiB single RGB24 frame cap
-            max_duration_secs: 7_200.0,      // 2 hours max per video
-            max_frames: 500_000,             // hard frame safety cap
+            max_input_bytes: u64::MAX,    // No default video input size cap
+            max_width: 7680,              // up to 8K side (bounded by max_frame_pixels)
+            max_height: 7680,             // up to 8K side
+            max_frame_pixels: 36_000_000, // aligns with still::MAX_OUTPUT (36 MP)
+            max_frame_bytes: 128 << 20,   // 128 MiB single RGB24 frame cap
+            max_duration_secs: MAX_VIDEO_SECONDS as f64, // 2 hours max per video
+            max_frames: 500_000,          // source frame safety cap
             max_probe_output_bytes: 4 << 20, // 4 MiB ffprobe JSON / packet output cap
-            max_stderr_bytes: 64 << 10,      // 64 KiB captured stderr cap
+            max_stderr_bytes: 64 << 10,   // 64 KiB captured stderr cap
             probe_timeout: Duration::from_secs(15),
             io_timeout: Duration::from_secs(30),
             min_free_disk_bytes: 256 << 20, // 256 MiB free space reserve

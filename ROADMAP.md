@@ -2,6 +2,14 @@
 
 Official targets are **macOS Apple Silicon (arm64)**, **Windows x64**, and **Linux x64**.
 
+## v1.5.0
+
+- List saved videos at startup, verify moved sources and warn about model changes before updating.
+- Estimate frames and disk space before export. Allow up to 864,000 interpolated frames within the 2 hour and 120 FPS limits.
+- Compare installed upscalers on a two-second clip, preserve compatible subtitles and export supported tracks separately.
+- Persist a serial video queue and check available space before each export.
+- Compare stable releases with the public download lists and English and Turkish video specifications.
+
 ## v1.4.0
 
 - Pause and resume image, animation, video and batch processing. Show per-tile video progress and pause between tiles. Save video checkpoints for a later session.

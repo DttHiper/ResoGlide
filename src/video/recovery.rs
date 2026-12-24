@@ -693,7 +693,8 @@ where
                     prof.container,
                     &runtime.capabilities,
                     m.audio.policy,
-                )?;
+                )?
+                .with_subtitles(&meta);
                 let in_fmt = meta.primary_video.decoded_frame_format();
                 let sc_fmt =
                     FrameFormat::rgb24(m.enhancement.scaled_width, m.enhancement.scaled_height);
@@ -771,7 +772,8 @@ where
                     prof.container,
                     &runtime.capabilities,
                     m.audio.policy,
-                )?;
+                )?
+                .with_subtitles(&meta);
                 let in_fmt = meta.primary_video.decoded_frame_format();
                 let sc_fmt =
                     FrameFormat::rgb24(m.enhancement.scaled_width, m.enhancement.scaled_height);
@@ -864,7 +866,8 @@ where
     // and the published file cryptographically matches `expected_final_sha256`.
     if let Some(done_path) = already_published {
         let grid = output_grid(&manifest, &options.limits)?;
-        let verified_out = inspect_video(runtime, &done_path, &options.limits)?;
+        let verified_out =
+            inspect_video(runtime, &done_path, &output_limits(grid, &options.limits))?;
         let out_bytes = fs::metadata(&done_path)?.len();
         let peak_checkpoint_bytes = manifest.workspace.total_checkpoint_bytes;
         let cleanup_report =
@@ -943,22 +946,18 @@ where
     // Preflight / resume disk space check before starting inference.
     if !manifest.workspace.encoding_complete {
         let remaining = reliable_total.map(|t| t.saturating_sub(manifest.completed_frames()));
-        let est = estimate_disk_space(
-            output_format,
+        let est = job_space(
+            &manifest,
             remaining,
-            estimated_source_bytes(&manifest),
             input_format,
-            manifest.timing.source_duration_secs,
-            manifest.timing.effective_frame_rate,
-            manifest.output.checkpoint_codec,
-            seg_max_frames,
+            output_format,
             workspace.root(),
             output_parent,
             &options.limits,
         );
-        if let Err(err) = check_available_space(
+        if let Err(err) = est.check(
             workspace.root(),
-            est.required_workspace_bytes,
+            output_parent,
             was_resumed && segments_reused > 0,
         ) {
             persist_interruption(
@@ -1395,7 +1394,8 @@ where
                     prof.container,
                     &runtime.capabilities,
                     m.audio.policy,
-                )?;
+                )?
+                .with_subtitles(&meta);
                 let in_fmt = meta.primary_video.decoded_frame_format();
                 let out_fmt =
                     FrameFormat::rgb24(m.enhancement.output_width, m.enhancement.output_height);
@@ -1452,7 +1452,8 @@ where
                     prof.container,
                     &runtime.capabilities,
                     m.audio.policy,
-                )?;
+                )?
+                .with_subtitles(&meta);
                 let in_fmt = meta.primary_video.decoded_frame_format();
                 let out_fmt = processor.output_format(in_fmt)?;
                 (
@@ -1521,7 +1522,8 @@ where
 
     if let Some(done_path) = already_published {
         let grid = output_grid(&manifest, &options.limits)?;
-        let verified_out = inspect_video(runtime, &done_path, &options.limits)?;
+        let verified_out =
+            inspect_video(runtime, &done_path, &output_limits(grid, &options.limits))?;
         let out_bytes = fs::metadata(&done_path)?.len();
         let peak_checkpoint_bytes = manifest.workspace.total_checkpoint_bytes;
         let cleanup_report =
@@ -1574,22 +1576,18 @@ where
 
     if !manifest.workspace.encoding_complete {
         let remaining = reliable_total.map(|t| t.saturating_sub(manifest.completed_frames()));
-        let est = estimate_disk_space(
-            output_format,
+        let est = job_space(
+            &manifest,
             remaining,
-            estimated_source_bytes(&manifest),
             input_format,
-            manifest.timing.source_duration_secs,
-            manifest.timing.effective_frame_rate,
-            manifest.output.checkpoint_codec,
-            seg_max_frames,
+            output_format,
             workspace.root(),
             output_parent,
             &options.limits,
         );
-        if let Err(err) = check_available_space(
+        if let Err(err) = est.check(
             workspace.root(),
-            est.required_workspace_bytes,
+            output_parent,
             was_resumed && segments_reused > 0,
         ) {
             persist_interruption(
@@ -1766,22 +1764,18 @@ where
                     return Err(err);
                 }
                 let rem = reliable_total.map(|t| t.saturating_sub(completed_frames));
-                let est = estimate_disk_space(
-                    output_format,
+                let est = job_space(
+                    &manifest,
                     rem,
-                    estimated_source_bytes(&manifest),
                     input_format,
-                    manifest.timing.source_duration_secs,
-                    manifest.timing.effective_frame_rate,
-                    manifest.output.checkpoint_codec,
-                    seg_max_frames,
+                    output_format,
                     workspace.root(),
                     output_parent,
                     &options.limits,
                 );
-                if let Err(err) = check_available_space(
+                if let Err(err) = est.check(
                     workspace.root(),
-                    est.required_workspace_bytes,
+                    output_parent,
                     !manifest.segments.is_empty(),
                 ) {
                     drop(decoder);
@@ -1812,24 +1806,28 @@ where
                 )?);
             } else if frames_processed > 0 && frames_processed.is_multiple_of(recheck_interval) {
                 let rem = reliable_total.map(|t| t.saturating_sub(completed_frames));
-                let est = estimate_disk_space(
-                    output_format,
+                let est = job_space(
+                    &manifest,
                     rem,
-                    estimated_source_bytes(&manifest),
                     input_format,
-                    manifest.timing.source_duration_secs,
-                    manifest.timing.effective_frame_rate,
-                    manifest.output.checkpoint_codec,
-                    seg_max_frames,
+                    output_format,
                     workspace.root(),
                     output_parent,
                     &options.limits,
                 );
-                if let Err(err) = check_available_space(
+                if let Err(err) = est.check(
                     workspace.root(),
-                    est.required_workspace_bytes,
+                    output_parent,
                     !manifest.segments.is_empty(),
                 ) {
+                    if matches!(err, VideoError::InsufficientDiskSpace { .. }) {
+                        save_partial(
+                            current_writer.take(),
+                            &job_dir,
+                            &mut manifest,
+                            "deterministic",
+                        );
+                    }
                     drop(current_writer);
                     drop(decoder);
                     persist_interruption(
@@ -2209,22 +2207,18 @@ where
                 ))));
             }
             let rem = reliable_total.map(|t| t.saturating_sub(completed_frames));
-            let est = estimate_disk_space(
-                output_format,
+            let est = job_space(
+                manifest,
                 rem,
-                estimated_source_bytes(manifest),
                 input_format,
-                manifest.timing.source_duration_secs,
-                manifest.timing.effective_frame_rate,
-                manifest.output.checkpoint_codec,
-                seg_max_frames,
+                output_format,
                 workspace.root(),
                 output_parent,
                 &options.limits,
             );
-            check_available_space(
+            est.check(
                 workspace.root(),
-                est.required_workspace_bytes,
+                output_parent,
                 !manifest.segments.is_empty(),
             )
             .map_err(box_video_err)?;
@@ -2247,25 +2241,25 @@ where
             && counts.frames_processed.is_multiple_of(recheck_interval)
         {
             let rem = reliable_total.map(|t| t.saturating_sub(completed_frames));
-            let est = estimate_disk_space(
-                output_format,
+            let est = job_space(
+                manifest,
                 rem,
-                estimated_source_bytes(manifest),
                 input_format,
-                manifest.timing.source_duration_secs,
-                manifest.timing.effective_frame_rate,
-                manifest.output.checkpoint_codec,
-                seg_max_frames,
+                output_format,
                 workspace.root(),
                 output_parent,
                 &options.limits,
             );
-            check_available_space(
+            if let Err(err) = est.check(
                 workspace.root(),
-                est.required_workspace_bytes,
+                output_parent,
                 !manifest.segments.is_empty(),
-            )
-            .map_err(box_video_err)?;
+            ) {
+                if matches!(err, VideoError::InsufficientDiskSpace { .. }) {
+                    save_partial(current_writer.take(), job_dir, manifest, &last_provider);
+                }
+                return Err(box_video_err(err));
+            }
         }
 
         let frame_start = crate::control::ActiveTimer::now();
@@ -2433,6 +2427,26 @@ where
     }
 }
 
+// A falling free-space estimate still leaves the disk reserve for closing
+// the open segment. Never lose previously verified segments if closing fails.
+fn save_partial(
+    writer: Option<SegmentWriter>,
+    dir: &Path,
+    m: &mut VideoJobManifest,
+    provider: &str,
+) {
+    if let Some(writer) = writer
+        && writer.frames_written() > 0
+        && let Ok(seg) = writer.commit(dir, provider)
+    {
+        m.workspace.total_checkpoint_bytes = m
+            .workspace
+            .total_checkpoint_bytes
+            .saturating_add(seg.byte_size);
+        m.segments.push(seg);
+    }
+}
+
 fn suspend<T>(
     dir: &Path,
     manifest: &mut VideoJobManifest,
@@ -2511,15 +2525,11 @@ where
     ));
 
     // Check output destination disk space before opening final encoder.
-    let est = estimate_disk_space(
-        output_format,
+    let est = job_space(
+        manifest,
         Some(0),
-        estimated_source_bytes(manifest),
         input_format,
-        manifest.timing.source_duration_secs,
-        manifest.timing.effective_frame_rate,
-        manifest.output.checkpoint_codec,
-        manifest.output.segment_max_frames,
+        output_format,
         workspace.root(),
         output_parent,
         &options.limits,
@@ -2572,9 +2582,11 @@ where
                 super::MediaAccelMode::CpuOnly,
                 super::MediaAccelMode::PreferHardware,
             ),
-            limits: options.limits.clone(),
+            limits: output_limits(grid, &options.limits),
             verify_output: grid.is_some() || manifest.output.verify_output,
-            audio_source_path: (!audio_plan.is_silent()).then(|| manifest.source.path.clone()),
+            audio_source_path: audio_plan
+                .needs_source()
+                .then(|| manifest.source.path.clone()),
             audio_plan: Some(audio_plan.clone()),
             source_video_start_secs: manifest.timing.source_start_time_secs,
             transport: StreamTransport::Nut,
@@ -2593,11 +2605,11 @@ where
                 tapped += 1;
             }
             encoder.write_frame(frame)?;
+            let done = frame.timestamp.index + 1;
+            if done.is_multiple_of(options.limits.disk_recheck_interval_frames.max(1)) {
+                check_available_space(output_parent, options.limits.min_free_disk_bytes, true)?;
+            }
             if let Some(g) = grid {
-                let done = frame.timestamp.index + 1;
-                if done.is_multiple_of(options.limits.disk_recheck_interval_frames.max(1)) {
-                    check_available_space(output_parent, options.limits.min_free_disk_bytes, true)?;
-                }
                 let report_provider = live_provider
                     .map(str::to_string)
                     .unwrap_or_else(|| "CPUExecutionProvider (session=CPU)".to_string());
@@ -2777,6 +2789,110 @@ where
     ))
 }
 
+pub fn video_timing(
+    metadata: &VideoMetadata,
+    packet_timing: Option<&super::PacketTiming>,
+) -> Result<SourceTimingInfo, VideoError> {
+    let effective_fps = validate_enhanceable_video(metadata, packet_timing)?;
+    let is_vfr = metadata.primary_video.frame_rate_mode == FrameRateMode::Variable
+        || packet_timing.is_some_and(|p| p.frame_rate_mode == FrameRateMode::Variable);
+    let reliable_total = packet_timing
+        .as_ref()
+        .filter(|p| !p.truncated && p.total_packets_seen > 0)
+        .map(|p| p.total_packets_seen)
+        .or(metadata.primary_video.exact_frame_count);
+    let estimated_total = reliable_total.or(metadata.primary_video.estimated_frame_count);
+
+    let resolved_mode = if is_vfr {
+        FrameRateMode::Variable
+    } else {
+        packet_timing
+            .as_ref()
+            .map(|p| p.frame_rate_mode)
+            .filter(|m| *m != FrameRateMode::Unknown)
+            .unwrap_or(metadata.primary_video.frame_rate_mode)
+    };
+
+    let timing = SourceTimingInfo {
+        source_time_base: metadata.primary_video.time_base.reduce(),
+        source_r_frame_rate: metadata.primary_video.r_frame_rate,
+        source_avg_frame_rate: metadata.primary_video.avg_frame_rate,
+        effective_frame_rate: effective_fps,
+        frame_rate_mode: resolved_mode,
+        reliable_total_frames: reliable_total,
+        estimated_total_frames: estimated_total,
+        source_start_time_secs: metadata.primary_video.start_time_secs,
+        source_duration_secs: metadata.duration_secs,
+        first_packet_pts: packet_timing.as_ref().and_then(|p| p.first_pts),
+        video_duration_ticks: metadata.primary_video.duration_ticks.or_else(|| {
+            let pkt = packet_timing.as_ref().filter(|p| !p.truncated)?;
+            pkt.last_pts?
+                .checked_sub(pkt.first_pts?)?
+                .checked_add(pkt.last_duration_ticks.filter(|d| *d > 0)?)
+        }),
+    };
+    Ok(timing)
+}
+
+pub fn measure_duration(
+    runtime: &FfmpegRuntime,
+    metadata: &VideoMetadata,
+    timing: &mut SourceTimingInfo,
+    limits: &VideoLimits,
+) -> Result<(), VideoError> {
+    // For Matroska the audio can outlast the video. Measure the selected stream only.
+    if timing.video_duration_ticks.is_none() {
+        let mut first = None;
+        let mut last = None;
+        let (count, duration) = super::probe::visit_pts(
+            runtime,
+            &metadata.path,
+            metadata.primary_video.index,
+            limits,
+            |_, pts| {
+                first.get_or_insert(pts);
+                last = Some(pts);
+                Ok(())
+            },
+        )?;
+        timing.video_duration_ticks = last
+            .zip(first)
+            .and_then(|(end, start)| end.checked_sub(start))
+            .and_then(|span| span.checked_add(duration.filter(|d| *d > 0)?));
+        timing.reliable_total_frames = Some(count);
+        timing.estimated_total_frames = Some(count);
+    }
+    Ok(())
+}
+
+pub fn segment_length(
+    timing: &SourceTimingInfo,
+    requested: Option<u64>,
+    limits: &VideoLimits,
+) -> u64 {
+    let frames = timing.reliable_total_frames.unwrap_or(limits.max_frames);
+    // Reserve space for partial saves, provider labels and manifest metadata.
+    let max = u64::from(limits.max_checkpoint_segments.saturating_sub(1).max(1))
+        .min((limits.max_manifest_bytes.saturating_sub(16 * 1024) / 768).max(1));
+    requested
+        .unwrap_or(limits.default_segment_frames)
+        .max(1)
+        .max(frames.div_ceil(max))
+}
+
+pub fn planned_frames(
+    timing: &SourceTimingInfo,
+    mode: Option<FrameRateEnhancement>,
+    limits: &VideoLimits,
+) -> Result<Option<u64>, VideoError> {
+    match mode {
+        Some(m) => Grid::new(m, timing, limits).map(|g| Some(g.count)),
+        None => Ok(timing
+            .reliable_total_frames
+            .or(timing.estimated_total_frames)),
+    }
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn prepare_fresh_manifest(
     runtime: &FfmpegRuntime,
@@ -2825,7 +2941,6 @@ fn prepare_fresh_manifest(
         Err(_) => None,
     };
 
-    let effective_fps = validate_enhanceable_video(&metadata, packet_timing.as_ref())?;
     let is_vfr = metadata.primary_video.frame_rate_mode == FrameRateMode::Variable
         || packet_timing
             .as_ref()
@@ -2850,7 +2965,8 @@ fn prepare_fresh_manifest(
         profile.container,
         &runtime.capabilities,
         options.audio_policy,
-    )?;
+    )?
+    .with_subtitles(&metadata);
 
     let has_nonzero_start = metadata
         .primary_video
@@ -2908,24 +3024,12 @@ fn prepare_fresh_manifest(
             )
         };
 
-    let reliable_total = packet_timing
-        .as_ref()
-        .filter(|p| !p.truncated && p.total_packets_seen > 0)
-        .map(|p| p.total_packets_seen)
-        .or(metadata.primary_video.exact_frame_count);
-    let estimated_total = reliable_total.or(metadata.primary_video.estimated_frame_count);
-
-    let requested_seg_frames = recovery
-        .segment_max_frames
-        .unwrap_or(options.limits.default_segment_frames)
-        .max(1);
-    let max_segs = u64::from(options.limits.max_checkpoint_segments.max(1));
-    let effective_seg_frames = match estimated_total {
-        Some(total) if total.div_ceil(requested_seg_frames) > max_segs => {
-            total.div_ceil(max_segs).max(1)
-        }
-        _ => requested_seg_frames,
-    };
+    let mut timing = video_timing(&metadata, packet_timing.as_ref())?;
+    if recovery.interpolation.is_some() {
+        measure_duration(runtime, &metadata, &mut timing, &options.limits)?;
+    }
+    let effective_seg_frames =
+        segment_length(&timing, recovery.segment_max_frames, &options.limits);
 
     let (source_sha256, source_bytes) = sha256_file_streaming(&abs_input)?;
     let modified_unix_ms = fs::metadata(&abs_input)
@@ -2933,16 +3037,6 @@ fn prepare_fresh_manifest(
         .and_then(|m| m.modified().ok())
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_millis().min(u64::MAX as u128) as u64);
-
-    let resolved_mode = if is_vfr {
-        FrameRateMode::Variable
-    } else {
-        packet_timing
-            .as_ref()
-            .map(|p| p.frame_rate_mode)
-            .filter(|m| *m != FrameRateMode::Unknown)
-            .unwrap_or(metadata.primary_video.frame_rate_mode)
-    };
 
     let now_ms = unix_now_ms();
     let audio_streams: Vec<AudioStreamFingerprint> = audio_plan
@@ -2961,7 +3055,7 @@ fn prepare_fresh_manifest(
         })
         .collect();
 
-    let mut manifest = VideoJobManifest {
+    let manifest = VideoJobManifest {
         schema_version: if recovery.interpolation.is_some() {
             super::checkpoint::MOTION_SCHEMA
         } else {
@@ -3023,24 +3117,7 @@ fn prepare_fresh_manifest(
             stream_count: audio_streams.len(),
             streams: audio_streams,
         },
-        timing: SourceTimingInfo {
-            source_time_base: metadata.primary_video.time_base.reduce(),
-            source_r_frame_rate: metadata.primary_video.r_frame_rate,
-            source_avg_frame_rate: metadata.primary_video.avg_frame_rate,
-            effective_frame_rate: effective_fps,
-            frame_rate_mode: resolved_mode,
-            reliable_total_frames: reliable_total,
-            estimated_total_frames: estimated_total,
-            source_start_time_secs: metadata.primary_video.start_time_secs,
-            source_duration_secs: metadata.duration_secs,
-            first_packet_pts: packet_timing.as_ref().and_then(|p| p.first_pts),
-            video_duration_ticks: metadata.primary_video.duration_ticks.or_else(|| {
-                let pkt = packet_timing.as_ref().filter(|p| !p.truncated)?;
-                pkt.last_pts?
-                    .checked_sub(pkt.first_pts?)?
-                    .checked_add(pkt.last_duration_ticks.filter(|d| *d > 0)?)
-            }),
-        },
+        timing,
         segments: Vec::new(),
         workspace: WorkspaceArtifactInfo {
             job_dir_name: format!("job-{job_id}"),
@@ -3057,27 +3134,6 @@ fn prepare_fresh_manifest(
     };
 
     if let Some(mode) = recovery.interpolation {
-        // Matroska can omit duration_ts. The container may outlast the video
-        // because of audio, so measure just the selected stream in constant space.
-        if manifest.timing.video_duration_ticks.is_none() {
-            let mut first = None;
-            let mut last = None;
-            let (_, duration) = super::probe::visit_pts(
-                runtime,
-                &manifest.source.path,
-                metadata.primary_video.index,
-                &options.limits,
-                |_, pts| {
-                    first.get_or_insert(pts);
-                    last = Some(pts);
-                    Ok(())
-                },
-            )?;
-            manifest.timing.video_duration_ticks = last
-                .zip(first)
-                .and_then(|(end, start)| end.checked_sub(start))
-                .and_then(|span| span.checked_add(duration.filter(|d| *d > 0)?));
-        }
         Grid::new(mode, &manifest.timing, &options.limits)?;
     }
     Ok((
@@ -3609,6 +3665,14 @@ fn build_enhance_summary(
     }
 }
 
+fn output_limits(grid: Option<Grid>, limits: &VideoLimits) -> VideoLimits {
+    let mut output = limits.clone();
+    if let Some(g) = grid {
+        output.max_frames = g.count;
+    }
+    output
+}
+
 fn output_grid(
     manifest: &VideoJobManifest,
     limits: &crate::video::VideoLimits,
@@ -3622,16 +3686,32 @@ fn output_grid(
 
 // Source-rate checkpoints stay unchanged. Scale the compressed output
 // estimate by the target/source cadence ratio for every disk check.
-fn estimated_source_bytes(manifest: &VideoJobManifest) -> u64 {
-    let bytes = manifest.source.file_size;
-    let factor = match manifest.output.interpolation {
-        None => return bytes,
-        Some(FrameRateEnhancement::Double | FrameRateEnhancement::RifeDouble) => 2.0,
-        Some(FrameRateEnhancement::Target(rate) | FrameRateEnhancement::RifeTarget(rate)) => {
-            rate.as_f64() / manifest.timing.effective_frame_rate.as_f64()
-        }
-    };
-    (bytes as f64 * factor).ceil() as u64
+fn job_space(
+    manifest: &VideoJobManifest,
+    remaining: Option<u64>,
+    input: FrameFormat,
+    output: FrameFormat,
+    workspace: &Path,
+    destination: &Path,
+    limits: &VideoLimits,
+) -> super::DiskSpaceEstimate {
+    estimate_disk_space(
+        output,
+        remaining,
+        manifest.source.file_size,
+        input,
+        manifest.timing.source_duration_secs,
+        manifest.timing.effective_frame_rate,
+        manifest.output.checkpoint_codec,
+        manifest.output.segment_max_frames,
+        workspace,
+        destination,
+        limits,
+    )
+    .with_interpolation(
+        manifest.timing.effective_frame_rate,
+        manifest.output.interpolation,
+    )
 }
 
 #[cfg(test)]

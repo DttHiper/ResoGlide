@@ -1,5 +1,13 @@
 import { toolError } from "./setupState.ts";
 const messages = {
+	video_space: [
+		"Not enough free space. Free space and retry.",
+		"Yeterli boş alan yok. Alan açıp tekrar dene.",
+	],
+	queue_limit: [
+		"Up to 100 videos per queue.",
+		"Kuyruğa en fazla 100 video eklenebilir.",
+	],
 	video_changed: [
 		"Source changed. Reopen the clip.",
 		"Kaynak değişti. Videoyu yeniden aç.",
@@ -13,8 +21,8 @@ const messages = {
 		"Video işlemi durdu. Teknik ayrıntıları kontrol et.",
 	],
 	video_single: [
-		"Open one video in the single workspace.",
-		"Tekli çalışma alanında bir video aç.",
+		"Choose videos separately from images. Open a single video in the workspace.",
+		"Videoları görsellerden ayrı seç. Tek videoyu çalışma alanında aç.",
 	],
 	video_exists: [
 		"Choose an unused output name.",

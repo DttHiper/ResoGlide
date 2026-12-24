@@ -5,6 +5,10 @@ import { Minus, Plus, Maximize, ChevronsLeftRight } from "lucide-react";
 import { anchored, zoomBy, wheel, fit, clamp } from "./math";
 export type Translate = (en: string, tr: string) => string;
 export function Viewer({
+	position,
+	sampleLabel,
+	third,
+	initialTime,
 	track,
 	video,
 	busy,
@@ -14,6 +18,10 @@ export function Viewer({
 	h,
 	t,
 }: {
+	position?: { current: number };
+	third?: string;
+	sampleLabel?: string;
+	initialTime?: number;
 	track: Track;
 	video?: boolean;
 	busy: boolean;
@@ -27,7 +35,8 @@ export function Viewer({
 	const area = useRef<HTMLDivElement>(null);
 	const [size, setSize] = useState([0, 0]);
 	const [zoom, setZoom] = useState(0);
-	const [split, setSplit] = useState(50);
+	const [split, setSplit] = useState(third ? 33 : 50);
+	const [second, setSecond] = useState(67);
 	const [pan, setPan] = useState([0, 0]);
 	const drag = useRef<number[]>([]);
 	useEffect(() => {
@@ -42,9 +51,51 @@ export function Viewer({
 		height = h * z;
 	const x = clamp(pan[0], Math.max(0, (width - size[0]) / 2 + 24)),
 		y = clamp(pan[1], Math.max(0, (height - size[1]) / 2 + 24));
-	const cut =
-		(((size[0] * split) / 100 - (size[0] - width) / 2 - x) / width) * 100;
-	const clip = useClip(before, after, busy, t, cut);
+	const boundary = (percent: number) =>
+		(((size[0] * percent) / 100 - (size[0] - width) / 2 - x) / width) * 100;
+	const cut = boundary(split);
+	const gap = 16;
+	const divider = (
+		value: number,
+		min: number,
+		max: number,
+		label: string,
+		move: (n: number) => void,
+	) => (
+		<div className={third ? "comparison-handle" : undefined}>
+			<input
+				className="split"
+				aria-label={label}
+				type="range"
+				min={min}
+				max={max}
+				value={value}
+				style={
+					third
+						? {
+								left: `calc(${min}% - 20px)`,
+								width: `calc(${max - min}% + 40px)`,
+							}
+						: undefined
+				}
+				onChange={(e) => move(+e.target.value)}
+			/>
+			<div className="divider" style={{ left: `${value}%` }}>
+				<ChevronsLeftRight />
+			</div>
+		</div>
+	);
+	const clip = useClip(
+		before,
+		after,
+		busy,
+		t,
+		cut,
+		boundary(second),
+		third,
+		position,
+		initialTime,
+	);
 	const latest = useRef({ x, y, z, size });
 	latest.current = { x, y, z, size };
 	useEffect(() => {
@@ -198,20 +249,43 @@ export function Viewer({
 				</div>
 				{(video ? clip.compare : after) && (
 					<>
-						<span className="tag">{t("Before", "Önce")}</span>
-						<span className="tag right">{t("After", "Sonra")}</span>
-						<div className="divider" style={{ left: `${split}%` }}>
-							<ChevronsLeftRight />
-						</div>
-						<input
-							className="split"
-							aria-label={t("Before and after split", "Önce ve sonra ayracı")}
-							type="range"
-							min="0"
-							max="100"
-							value={split}
-							onChange={(e) => setSplit(+e.target.value)}
-						/>
+						{split * size[0] >= 7600 && (
+							<span className="tag">
+								{sampleLabel ? t("Source", "Kaynak") : t("Before", "Önce")}
+							</span>
+						)}
+						{third && (second - split) * size[0] >= 5200 && (
+							<span
+								className="tag middle"
+								style={{ left: `${(split + second) / 2}%` }}
+							>
+								{t("Fast", "Hızlı")}
+							</span>
+						)}
+						{(100 - (third ? second : split)) * size[0] >= 8400 && (
+							<span className="tag right">
+								{third
+									? t("Quality", "Kaliteli")
+									: (sampleLabel ?? t("After", "Sonra"))}
+							</span>
+						)}
+						{divider(
+							split,
+							0,
+							third ? second - gap : 100,
+							third
+								? t("Source and Fast split", "Kaynak ve Hızlı ayracı")
+								: t("Before and after split", "Önce ve sonra ayracı"),
+							setSplit,
+						)}
+						{third &&
+							divider(
+								second,
+								split + gap,
+								100,
+								t("Fast and Quality split", "Hızlı ve Kaliteli ayracı"),
+								setSecond,
+							)}
 					</>
 				)}
 			</div>
@@ -221,6 +295,7 @@ export function Viewer({
 					<button
 						type="button"
 						title={t("Zoom out", "Uzaklaştır")}
+						aria-label={t("Zoom out", "Uzaklaştır")}
 						onClick={() => change(z / 1.25)}
 					>
 						<Minus />
@@ -235,6 +310,7 @@ export function Viewer({
 					<button
 						type="button"
 						title={t("Zoom in", "Yakınlaştır")}
+						aria-label={t("Zoom in", "Yakınlaştır")}
 						onClick={() => change(z * 1.25)}
 					>
 						<Plus />

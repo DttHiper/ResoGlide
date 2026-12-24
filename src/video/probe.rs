@@ -122,6 +122,40 @@ pub struct AudioStreamInfo {
     pub disposition: AudioDisposition,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Subtitle {
+    pub index: usize,
+    pub codec: String,
+    pub language: Option<String>,
+    pub default: bool,
+    pub forced: bool,
+}
+
+impl Subtitle {
+    pub fn compatible(&self, container: Container) -> bool {
+        matches!(
+            (container, self.codec.as_str()),
+            (Container::Mp4 | Container::Mov, "mov_text") | (Container::Webm, "webvtt")
+        )
+    }
+    pub fn sidecar(&self) -> Option<(&'static str, &'static str)> {
+        match self.codec.as_str() {
+            "mov_text" => Some(("mp4", "mp4")),
+            "subrip" | "ass" | "ssa" | "webvtt" | "hdmv_pgs_subtitle" | "dvd_subtitle"
+            | "dvb_subtitle" => Some(("mks", "matroska")),
+            _ => None,
+        }
+    }
+    pub fn disposition(&self) -> &'static str {
+        match (self.default, self.forced) {
+            (true, true) => "default+forced",
+            (true, false) => "default",
+            (false, true) => "forced",
+            _ => "0",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct VideoMetadata {
     pub path: PathBuf,
@@ -134,6 +168,7 @@ pub struct VideoMetadata {
     pub primary_video: VideoStreamInfo,
     pub all_video_streams: Vec<VideoStreamInfo>,
     pub audio_streams: Vec<AudioStreamInfo>,
+    pub subtitles: Vec<Subtitle>,
 }
 
 /// Container-level packet timing extracted without decoding frames, sorted in
@@ -357,6 +392,7 @@ pub fn parse_probe_json(
 
     let mut video_streams = Vec::new();
     let mut audio_streams = Vec::new();
+    let mut subtitles = Vec::new();
 
     for (pos, stream) in streams.iter().enumerate() {
         let Some(obj) = stream.as_object() else {
@@ -378,6 +414,25 @@ pub fn parse_probe_json(
             "video" => {
                 video_streams.push(parse_video_stream(obj, index, is_default, format_duration)?);
             }
+            "subtitle" => subtitles.push(Subtitle {
+                index,
+                codec: obj
+                    .get("codec_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
+                    .to_ascii_lowercase(),
+                language: obj
+                    .get("tags")
+                    .and_then(|t| t.get("language"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                default: is_default,
+                forced: obj
+                    .get("disposition")
+                    .and_then(|d| d.get("forced"))
+                    .and_then(Value::as_i64)
+                    == Some(1),
+            }),
             "audio" => {
                 let audio_index = audio_streams.len();
                 audio_streams.push(parse_audio_stream(obj, index, audio_index, is_default));
@@ -414,6 +469,7 @@ pub fn parse_probe_json(
         primary_video,
         all_video_streams: video_streams,
         audio_streams,
+        subtitles,
     })
 }
 

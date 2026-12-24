@@ -2690,7 +2690,7 @@ dependencies = [
 
 [[package]]
 name = "resoglide"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "base64 0.23.1",
  "ed25519-compact",
@@ -2711,7 +2711,7 @@ dependencies = [
 
 [[package]]
 name = "resoglide-core"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "ctrlc",
  "fs2",

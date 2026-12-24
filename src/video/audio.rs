@@ -127,6 +127,7 @@ pub struct AudioStreamPlan {
 /// Complete, ordered audio preservation plan for an output container.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AudioMuxPlan {
+    pub subtitles: Vec<super::Subtitle>,
     pub container: Container,
     pub streams: Vec<AudioStreamPlan>,
 }
@@ -136,9 +137,22 @@ impl AudioMuxPlan {
         Self {
             container,
             streams: Vec::new(),
+            subtitles: Vec::new(),
         }
     }
 
+    pub fn with_subtitles(mut self, meta: &super::VideoMetadata) -> Self {
+        self.subtitles = meta
+            .subtitles
+            .iter()
+            .filter(|sub| sub.compatible(self.container))
+            .cloned()
+            .collect();
+        self
+    }
+    pub fn needs_source(&self) -> bool {
+        !self.is_silent() || !self.subtitles.is_empty()
+    }
     pub fn is_silent(&self) -> bool {
         self.streams.is_empty()
     }
@@ -361,6 +375,7 @@ pub fn plan_audio_mux(
     Ok(AudioMuxPlan {
         container,
         streams: planned,
+        subtitles: Vec::new(),
     })
 }
 

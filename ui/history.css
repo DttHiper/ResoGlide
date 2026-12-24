@@ -74,7 +74,7 @@
 }
 .history-list p {
 	text-align: center;
-	margin: 48px 16px;
+	margin: 32px 16px;
 }
 .history-list details {
 	border-bottom: 1px solid var(--line);
@@ -124,6 +124,11 @@
 	margin-top: 12px;
 	color: var(--ink);
 }
+.history-list p button {
+	color: var(--accent);
+	margin: 8px auto;
+	border-color: var(--line);
+}
 .history-actions button:last-child {
 	margin-left: auto;
 }
@@ -170,15 +175,5 @@
 	}
 	.history-actions {
 		gap: 4px;
-	}
-}
-@media (max-width: 580px) {
-	header strong {
-		display: none;
-	}
-}
-@media (max-width: 450px) {
-	header img {
-		display: none;
 	}
 }

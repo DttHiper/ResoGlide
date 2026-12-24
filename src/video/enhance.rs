@@ -801,7 +801,8 @@ where
         profile.container,
         &runtime.capabilities,
         options.audio_policy,
-    )?;
+    )?
+    .with_subtitles(&metadata);
 
     let has_nonzero_start = metadata
         .primary_video
@@ -906,7 +907,7 @@ where
                 accel_mode: kind.map_or(MediaAccelMode::CpuOnly, MediaAccelMode::PreferHardware),
                 limits: options.limits.clone(),
                 verify_output: options.verify_output,
-                audio_source_path: (!audio_plan.is_silent()).then(|| input_path.to_path_buf()),
+                audio_source_path: audio_plan.needs_source().then(|| input_path.to_path_buf()),
                 audio_plan: Some(audio_plan.clone()),
                 source_video_start_secs: metadata.primary_video.start_time_secs,
                 transport: active_transport,

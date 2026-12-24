@@ -549,6 +549,7 @@ pub struct AvailableRelease {
     pub version: String,
     pub pub_date: Option<String>,
     pub notes: Option<String>,
+    pub video_models: Option<Vec<String>>,
     pub target: String,
     pub download_url: String,
     pub expected_size: Option<u64>,
@@ -687,6 +688,10 @@ pub fn parse_and_validate_manifest(
         version: release.version.to_string(),
         pub_date,
         notes: release.notes.clone(),
+        video_models: raw_json
+            .pointer("/video/models")
+            .and_then(|models| models.as_object())
+            .map(|models| models.keys().cloned().collect()),
         target: matched_key.clone(),
         download_url: entry.url.to_string(),
         expected_size,

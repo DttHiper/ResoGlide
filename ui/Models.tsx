@@ -73,16 +73,16 @@ export function Models({
 			"Büyük fotoğraf baskıları, manzara ve portrelerde ince dokular için.",
 		),
 		animevideov3: t(
-			"Fast video upscaling for animation and line art. Import realesr-animevideov3.pth.",
-			"Hızlı mod, animasyon ve çizimler için. İçe aktarmak için realesr-animevideov3.pth dosyasını seç.",
+			"Fast video upscaling for animation and line art.",
+			"Hızlı mod, animasyon ve çizimler için.",
 		),
 		"general-x4v3": t(
-			"Quality mode for general video and fine textures. Import realesr-general-x4v3.pth.",
-			"Kaliteli mod, genel videolar ve ince dokular için. İçe aktarmak için realesr-general-x4v3.pth dosyasını seç.",
+			"Quality mode for general video and fine textures.",
+			"Kaliteli mod, genel videolar ve ince dokular için.",
 		),
 		rife: t(
-			"Optical-flow AI video frame interpolation (2× and custom target FPS up to 120).",
-			"Optik akış tabanlı yapay zekâ video ara kare üretimi (2× ve 120 FPS'e kadar hedef FPS).",
+			"Adds frames to double the frame rate or reach a target of up to 120 FPS.",
+			"Ara karelerle kare hızını iki katına veya seçtiğin değere çıkarır. Üst sınır 120 FPS.",
 		),
 	};
 	const size = (bytes: number) =>
@@ -163,7 +163,16 @@ export function Models({
 								<h3>
 									{m.kind !== "upscale" ? m.name : `Real-ESRGAN ${m.name}`}
 								</h3>
-								<p>{descriptions[m.id]}</p>
+								<p>
+									{descriptions[m.id]}
+									{!ready && m.kind === "video" && (
+										<>
+											{" "}
+											{t("Import file", "İçe aktarılacak dosya")} ·{" "}
+											{`realesr-${m.id}.pth`}
+										</>
+									)}
+								</p>
 								<small>
 									{m.kind === "interpolation"
 										? t("Video FPS · AI", "Video FPS · Yapay zekâ")
@@ -198,6 +207,7 @@ export function Models({
 											<button
 												type="button"
 												title={`${t("Remove", "Kaldır")} ${m.name}`}
+												aria-label={`${t("Remove", "Kaldır")} ${m.name}`}
 												disabled={!!job || refreshing}
 												onClick={() => setRemoving(m.id)}
 											>
@@ -286,8 +296,8 @@ export function Models({
 			{error && <p role="alert">{error}</p>}
 			<small className="model-credit">
 				{t(
-					"Only downloads use the internet. Images stay on this device.",
-					"Yalnızca indirmeler internet kullanır. Görseller cihazda kalır.",
+					"Model downloads need internet access. Your files stay on this device.",
+					"Model indirmek için internet gerekir. Dosyaların cihazda kalır.",
 				)}
 				<br />
 				Real-ESRGAN © Xintao Wang · BSD-3-Clause

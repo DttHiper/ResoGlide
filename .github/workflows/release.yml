@@ -9,7 +9,7 @@ on:
       tag:
         description: Existing release tag (select the same tag as the workflow ref)
         required: true
-        default: v1.4.0
+        default: v1.5.0
 
 permissions:
   contents: read
@@ -115,23 +115,27 @@ jobs:
           echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
 
           cat > release-notes.md <<'EOF'
-          ## Pause and resume
+          ## Video queue and previews
 
-          - Pause and resume images, animations, videos and batches. Tiled video frames show progress between tiles.
-          - Choose **Save and resume later** for a video. Wait for the save confirmation, then reopen the same source to continue. Verified segments also survive an encoding timeout.
-          - Video upscaling offers **Fast** (AnimeVideo-v3, default) and **Quality** (General-x4v3) at 2× or 4×. Download your preferred model in **Manage models** or import the verified weights offline.
-          - The app prepares an installed video model and the selected image model in the background to shorten the wait for compatible jobs.
+          - Open **Jobs** to resume saved videos. Use **Locate source** if you moved a file. ResoGlide checks it before continuing and warns you if an update would affect a required model.
+          - Compare two seconds of the same scene in **Fast** and **Quality** modes with both models installed.
+          - Check the estimated frame count, file size and disk space before exporting. Frame interpolation supports up to 864,000 output frames within the 2-hour and 120 FPS limits. The input limit remains 500,000 frames.
+          - Keep compatible subtitles in the video or save supported excluded tracks separately.
+          - Queue videos with individual settings. The queue survives restarts and checks free space before each job.
+          - Switch between settings and jobs, clear history filters and keep your language preference across restarts.
 
-          **Before updating**, finish any saved RealBasicVSR jobs in the previous version. They cannot resume with the new models.
+          **Before updating** from an older release, finish saved RealBasicVSR jobs in the version that created them.
 
-          ## Duraklatma ve devam etme
+          ## Video kuyruğu ve önizleme
 
-          - Görsel, animasyon, video ve toplu işlemleri duraklatıp sürdürebilirsiniz. Parçalara bölünen video karelerinde kare içi ilerlemeyi de görebilirsiniz.
-          - Videolarda **Kaydet ve daha sonra devam et** seçeneğini kullanın. Kayıt onayını bekleyin. Devam etmek için aynı videoyu yeniden açın. Kodlama zaman aşımına uğrarsa doğrulanmış bölümler korunur.
-          - Videoları 2× veya 4× büyütürken **Hızlı** (AnimeVideo-v3, varsayılan) veya **Kaliteli** (General-x4v3) modunu seçebilirsiniz. Tercih ettiğiniz modeli **Modelleri yönet** bölümünden indirin veya çevrimdışı içe aktarın.
-          - Uygulama, uyumlu işlemlerde ilk beklemeyi kısaltmak için kurulu bir video modelini ve seçili görsel modelini açılışta arka planda hazırlar.
+          - Kayıtlı videoları **İşler** bölümünden sürdürebilirsiniz. Dosyayı taşıdıysanız **Kaynağı bul** ile yeniden seçin. ResoGlide devam etmeden önce dosyayı doğrular. Bir güncelleme gerekli modeli etkileyecekse sizi uyarır.
+          - İki model de kuruluysa aynı sahnenin iki saniyesini **Hızlı** ve **Kaliteli** modlarda karşılaştırabilirsiniz.
+          - Kaydetmeden önce tahmini kare sayısını, dosya boyutunu ve gereken disk alanını görebilirsiniz. Ara kare üretiminde 2 saat ve 120 FPS sınırları içinde 864.000 çıktı karesine ulaşabilirsiniz. Girdi sınırı 500.000 karedir.
+          - Uyumlu altyazıları videoda tutabilir, dışarıda kalan desteklenen kanalları ayrı kaydedebilirsiniz.
+          - Videoları kendi ayarlarıyla sıraya ekleyebilirsiniz. Kuyruk yeniden açılışta korunur ve her işten önce boş alanı kontrol eder.
+          - Ayarlar ve işler arasında geçiş yapabilir, geçmiş filtrelerini temizleyebilirsiniz. Dil tercihiniz uygulamayı kapattığınızda korunur.
 
-          **Güncellemeden önce** kaydedilmiş RealBasicVSR işlerinizi önceki sürümde tamamlayın. Bu işler yeni modellerle sürdürülemez.
+          **Güncellemeden önce** eski RealBasicVSR işlerini kaydettiğiniz sürümde tamamlayın.
 
           ## Downloads · İndirme
 
@@ -142,7 +146,7 @@ jobs:
           | Debian / Ubuntu x64 | `ResoGlide-Linux-x64.deb` |
           | Fedora / RHEL x64 | `ResoGlide-Linux-x64.rpm` |
 
-          [Installation and GPU setup](https://github.com/DttHiper/ResoGlide/blob/v1.4.0/README.md) · [Kurulum ve GPU ayarları](https://github.com/DttHiper/ResoGlide/blob/v1.4.0/README.tr.md)
+          [Installation and GPU setup](https://github.com/DttHiper/ResoGlide/blob/v1.5.0/README.md) · [Kurulum ve GPU ayarları](https://github.com/DttHiper/ResoGlide/blob/v1.5.0/README.tr.md)
 
           ### SHA-256
 
@@ -186,3 +190,23 @@ jobs:
               --notes-file release-notes.md \
               --latest
           fi
+
+  site:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Check site validation rules
+        run: python3 -B -m unittest discover -s scripts -p test_site.py
+      - name: Compare published site with signed release packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p release-assets
+          gh release view "$GITHUB_REF_NAME" --json tagName,assets > release-assets/published.json
+          gh release download "$GITHUB_REF_NAME" --pattern latest.json --dir release-assets
+          python3 -B scripts/check_site.py release-assets --tag "$GITHUB_REF_NAME" --wait-for-cache

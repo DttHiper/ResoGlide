@@ -41,6 +41,7 @@ export function History({
 	restore: (q: Queue) => void;
 }) {
 	const dialog = useRef<HTMLDialogElement>(null);
+	const searchInput = useRef<HTMLInputElement>(null);
 	const [log, setLog] = useState<Log>();
 	const [error, setError] = useState("");
 	const [busy, setBusy] = useState(false);
@@ -237,8 +238,9 @@ export function History({
 							</small>
 						</div>
 					)}
-					<div className="history-tools">
+					<search className="history-tools">
 						<input
+							ref={searchInput}
 							type="search"
 							placeholder={searchLabel}
 							aria-label={searchLabel}
@@ -267,21 +269,35 @@ export function History({
 							<option value="name">{t("File name", "Dosya adı")}</option>
 							<option value="duration">{t("Longest first", "En uzun")}</option>
 						</select>
-					</div>
+					</search>
 					<div className="history-list">
 						{!rows.length && (
 							<p>
-								{log.records.length
-									? t("No matches", "Eşleşme yok")
-									: log.enabled
-										? t(
-												"Your processed files will appear here.",
-												"İşlediğin dosyalar burada görünecek.",
-											)
-										: t(
-												"Recording is off. Enable it in history settings.",
-												"Kayıt kapalı. Geçmiş ayarlarından açabilirsin.",
-											)}
+								{log.records.length ? (
+									<>
+										{t("No matches", "Eşleşme yok")}
+										<button
+											type="button"
+											onClick={() => {
+												search("");
+												setFilter("");
+												searchInput.current?.focus();
+											}}
+										>
+											{t("Clear filters", "Filtreleri temizle")}
+										</button>
+									</>
+								) : log.enabled ? (
+									t(
+										"Your processed files will appear here.",
+										"İşlediğin dosyalar burada görünecek.",
+									)
+								) : (
+									t(
+										"Recording is off. Enable it in history settings.",
+										"Kayıt kapalı. Geçmiş ayarlarından açabilirsin.",
+									)
+								)}
 							</p>
 						)}
 						{rows.map((r) => {
@@ -307,7 +323,7 @@ export function History({
 								<details key={r.id}>
 									<summary>
 										<ChevronRight />
-										{r.frames ? <Film /> : <Image />}
+										{video || r.frames ? <Film /> : <Image />}
 										<span>
 											<b>{name}</b>
 											<small>

@@ -1,3 +1,5 @@
+import { affectedJobs, type Job, videoModes } from "./videoPlan";
+import type { VideoEntry } from "./VideoJobs";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Settings, X } from "lucide-react";
@@ -162,6 +164,8 @@ function useUpdates(open: boolean) {
 }
 
 export function Updates({
+	jobs,
+	videos,
 	setup,
 	gpu,
 	theme,
@@ -173,6 +177,8 @@ export function Updates({
 	tr: boolean;
 	busy: boolean;
 	queued: boolean;
+	jobs: Job[];
+	videos: VideoEntry[];
 	setup: (section: "general" | "gpu") => void;
 	gpu?: GpuStatus | "DirectML" | null;
 	theme: number;
@@ -208,6 +214,42 @@ export function Updates({
 	const disabled = s && !enabled(s);
 	const restart = s?.phase === "restart_required";
 	const windows = s?.target === "windows-x86_64";
+	const waiting = videos
+		.filter(
+			(row) => row.status !== "done" && !jobs.some((j) => j.id === row.id),
+		)
+		.map(({ id, source, settings, plan }) => {
+			const requires = plan.spatial ? [settings.model] : [];
+			if (plan.target !== null) requires.push("rife");
+			const model = requires
+				.map((id) => videoModes.find((m) => m.id === id)?.name ?? "RIFE")
+				.join(" + ");
+			return {
+				id,
+				source: source.split(/[\\/]/).pop() ?? source,
+				model,
+				requires,
+				reason: null,
+			};
+		});
+	const affected = affectedJobs([...jobs, ...waiting], available?.video_models);
+	const compatibility = affected.length > 0 && (
+		<div role="alert" className="model-warning">
+			<strong>
+				{t(
+					"This update removes models used by these jobs. Finish them before installing.",
+					"Bu güncelleme, aşağıdaki işlerde kullanılan modelleri kaldırıyor. Kurulumdan önce bu işleri tamamla.",
+				)}
+			</strong>
+			<ul>
+				{affected.map((j) => (
+					<li key={j.id}>
+						{j.source} · {j.model}
+					</li>
+				))}
+			</ul>
+		</div>
+	);
 	const note = available?.notes?.trim() ? available.notes : null;
 	const offer = s && startupOffer(s, startupVersion);
 	useEffect(() => {
@@ -414,6 +456,7 @@ export function Updates({
 					)}
 					{error && s?.phase !== "error" && <p>{updateMessage(error, tr)}</p>}
 				</div>
+				{compatibility}
 				{s && !disabled && note && s.phase !== "error" && (
 					<details key={available?.version}>
 						<summary>{releaseNotes}</summary>
@@ -543,6 +586,7 @@ export function Updates({
 						tabIndex={0}
 						dir="auto"
 					>
+						{compatibility}
 						{note ? (
 							<ReleaseNotes text={note} />
 						) : (

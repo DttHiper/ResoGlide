@@ -306,6 +306,7 @@ def build_manifest(meta_dir, tag, repo, output, notes_file):
     manifest = {
         "version": version,
         "notes": read_release_notes(notes_file),
+        "video": json.loads((ROOT / "assets/video.json").read_text(encoding="utf-8")),
         "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "platforms": platforms,
     }

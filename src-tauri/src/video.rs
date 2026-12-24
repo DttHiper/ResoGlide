@@ -1,3 +1,5 @@
+pub mod preview;
+pub mod serial;
 use super::{
     Info, Reply, Workspace, assets, history, library::Library, media::Media, queue::Settings, task,
 };
@@ -10,6 +12,8 @@ use tauri_plugin_dialog::DialogExt;
 pub struct Clip {
     runtime: FfmpegRuntime,
     digest: String,
+    destination: Option<PathBuf>,
+    timing: SourceTimingInfo,
     meta: VideoMetadata,
     details: Details,
 }
@@ -20,9 +24,20 @@ pub struct Details {
     duration: Option<f64>,
     codec: String,
     audio: Vec<String>,
+    subtitles: Vec<Caption>,
     ffmpeg: String,
     formats: Vec<Format>,
     decoders: Vec<&'static str>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Caption {
+    index: usize,
+    codec: String,
+    language: Option<String>,
+    default: bool,
+    forced: bool,
+    formats: Vec<String>,
+    sidecar: Option<String>,
 }
 #[derive(Clone, Serialize)]
 struct Format {
@@ -31,7 +46,7 @@ struct Format {
     candidates: Vec<&'static str>,
     copy: bool,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Plan {
     spatial: bool,
     #[serde(default)]
@@ -46,7 +61,10 @@ pub struct Job {
     path: String,
     frames: u64,
     model: String,
-    resume: bool,
+    source: String,
+    bytes: u64,
+    requires: Vec<String>,
+    reason: Option<&'static str>,
 }
 fn err(e: impl ToString) -> String {
     e.to_string()
@@ -81,13 +99,12 @@ fn inspect(app: &AppHandle, path: &Path) -> Reply<Clip> {
         Some(limits.max_buffered_timestamps),
     )
     .map_err(err)?;
-    let fps = validate_enhanceable_video(&meta, Some(&packets))
-        .map_err(err)?
-        .as_f64();
-    let mode = match (v.frame_rate_mode, packets.frame_rate_mode) {
-        (FrameRateMode::Variable, _) | (_, FrameRateMode::Variable) => "VFR",
-        (FrameRateMode::Constant, _) | (_, FrameRateMode::Constant) => "CFR",
-        _ => "?",
+    let timing = video_timing(&meta, Some(&packets)).map_err(err)?;
+    let fps = timing.effective_frame_rate.as_f64();
+    let mode = match timing.frame_rate_mode {
+        FrameRateMode::Constant => "CFR",
+        FrameRateMode::Variable => "VFR",
+        FrameRateMode::Unknown => "?",
     };
     let formats = if select_checkpoint_codec(caps, None).is_ok() {
         caps.available_baseline_profiles(false)
@@ -115,6 +132,23 @@ fn inspect(app: &AppHandle, path: &Path) -> Reply<Clip> {
         mode,
         duration: v.duration_secs.or(meta.duration_secs),
         codec: v.codec_name.clone(),
+        subtitles: meta
+            .subtitles
+            .iter()
+            .map(|s| Caption {
+                index: s.index,
+                codec: s.codec.clone(),
+                language: s.language.clone(),
+                default: s.default,
+                forced: s.forced,
+                formats: Container::OUTPUTS
+                    .into_iter()
+                    .filter(|c| s.compatible(*c))
+                    .map(|c| c.extension().to_owned())
+                    .collect(),
+                sidecar: s.sidecar().map(|(ext, _)| ext.to_owned()),
+            })
+            .collect(),
         audio: meta
             .audio_streams
             .iter()
@@ -138,6 +172,8 @@ fn inspect(app: &AppHandle, path: &Path) -> Reply<Clip> {
         formats,
     };
     Ok(Clip {
+        destination: None,
+        timing,
         digest,
         runtime,
         meta,
@@ -152,6 +188,9 @@ pub fn open(app: &AppHandle, ws: &mut Workspace, path: PathBuf) -> Reply<Info> {
             format!("video_input:{e}")
         }
     })?;
+    activate(app, ws, path, clip)
+}
+fn activate(app: &AppHandle, ws: &mut Workspace, path: PathBuf, clip: Clip) -> Reply<Info> {
     let v = &clip.meta.primary_video;
     let info = Info {
         name: path
@@ -178,60 +217,323 @@ pub fn open(app: &AppHandle, ws: &mut Workspace, path: PathBuf) -> Reply<Info> {
 fn is_checkpoint_visible(state: VideoJobState) -> bool {
     !matches!(state, VideoJobState::Completed | VideoJobState::Cancelled)
 }
-fn manifest(store: &VideoWorkspace, id: &str, path: &Path) -> Reply<VideoJobManifest> {
+fn saved(store: &VideoWorkspace, id: &str) -> Reply<VideoJobManifest> {
     let m =
         load_manifest(&store.job_dir(id).map_err(err)?, &VideoLimits::default()).map_err(err)?;
-    if m.job_id != id || m.source.path != path || !is_checkpoint_visible(m.state) {
+    if m.job_id != id || !is_checkpoint_visible(m.state) {
         return Err("video_job:".into());
     }
     Ok(m)
 }
+
+fn describe(store: &VideoWorkspace, id: String) -> Option<Job> {
+    let dir = store.job_dir(&id).ok()?;
+    let bytes = std::fs::read_dir(&dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| {
+            std::fs::symlink_metadata(e.path())
+                .ok()
+                .filter(|m| m.is_file())
+        })
+        .fold(0u64, |n, m| n.saturating_add(m.len()));
+    let Ok(m) = load_manifest(&dir, &VideoLimits::default()) else {
+        return dir.join(MANIFEST_FILE).is_file().then(|| Job {
+            id: id.clone(),
+            source: id,
+            path: String::new(),
+            bytes,
+            frames: 0,
+            model: String::new(),
+            requires: vec![],
+            reason: Some("damaged"),
+        });
+    };
+    if m.job_id != id || !is_checkpoint_visible(m.state) {
+        return None;
+    }
+    let mut requires = Vec::new();
+    if m.model.model_id != "deterministic" {
+        requires.push(m.model.model_id.clone());
+    }
+    if m.output.interpolation.is_some() {
+        requires.push("rife".into());
+    }
+    let reason = if store.is_job_locked(&id).unwrap_or(true) {
+        Some("locked")
+    } else if !supported_job(&m.model.model_id, m.output.interpolation)
+        || video_spec(&m.model.model_id).is_some_and(|spec| spec.hash != m.model.model_sha256)
+    {
+        Some("model")
+    } else if !m.recovery_eligible {
+        Some("failed")
+    } else if !std::fs::symlink_metadata(&m.source.path)
+        .is_ok_and(|f| f.is_file() && f.len() == m.source.file_size)
+    {
+        Some("source")
+    } else if m.output.output_path.exists() && m.workspace.expected_final_sha256.is_none() {
+        Some("exists")
+    } else if !m.output.output_path.parent().is_some_and(Path::is_dir) {
+        Some("folder")
+    } else if m.segments.iter().any(|seg| {
+        !std::fs::symlink_metadata(dir.join(&seg.relative_path))
+            .is_ok_and(|f| f.is_file() && f.len() == seg.byte_size)
+    }) {
+        Some("damaged")
+    } else {
+        None
+    };
+    Some(Job {
+        id,
+        bytes,
+        requires,
+        reason,
+        source: m
+            .source
+            .path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+        path: m.output.output_path.display().to_string(),
+        frames: m.completed_frames(),
+        model: job_label(&m.model.model_id, m.output.interpolation),
+    })
+}
+
 #[tauri::command]
 pub async fn video_jobs(app: AppHandle, discard: Option<String>) -> Reply<Vec<Job>> {
-    task(app, move |app, ws| {
-        if ws.video.is_none() {
-            return Err("video_job:".into());
-        }
+    task(app, move |app, _| {
         let store = workspace(app)?;
         if let Some(id) = discard {
-            manifest(&store, &id, &ws.source)?;
+            if describe(&store, id.clone()).is_none() {
+                return Err("video_job:".into());
+            }
             store.cleanup_job(&id).map_err(err)?;
         }
         Ok(store
             .list_job_ids()
             .map_err(err)?
             .into_iter()
-            .filter_map(|id| {
-                let raw = store
-                    .job_dir(&id)
-                    .ok()
-                    .and_then(|dir| load_manifest(&dir, &VideoLimits::default()).ok())?;
-                if raw.job_id == id
-                    && raw.source.path == ws.source
-                    && raw.state == VideoJobState::Cancelled
-                {
-                    let _ = store.cleanup_job(&id);
-                    return None;
-                }
-                if raw.job_id != id
-                    || raw.source.path != ws.source
-                    || !is_checkpoint_visible(raw.state)
-                {
-                    return None;
-                }
-                Some(Job {
-                    id,
-                    path: raw.output.output_path.display().to_string(),
-                    frames: raw.completed_frames(),
-                    resume: raw.state != VideoJobState::Failed
-                        && supported_job(&raw.model.model_id, raw.output.interpolation),
-                    model: job_label(&raw.model.model_id, raw.output.interpolation),
-                })
-            })
+            .filter_map(|id| describe(&store, id))
             .collect())
     })
     .await
 }
+
+#[tauri::command]
+pub async fn open_checkpoint(app: AppHandle, id: String, relink: bool) -> Reply<Option<Info>> {
+    task(app, move |app, ws| {
+        resoglide_core::reset();
+        let store = workspace(app)?;
+        let m = saved(&store, &id)?;
+        let path = if relink {
+            let Some(file) = app
+                .dialog()
+                .file()
+                .add_filter("Video", &["mp4", "mov", "webm", "mkv"])
+                .blocking_pick_file()
+            else {
+                return Ok(None);
+            };
+            let path = file.into_path().map_err(err)?;
+            if kind(&path) != Some(m.source.container) {
+                return Err("video_changed:".into());
+            }
+            store
+                .relink_source(&id, &path, &VideoLimits::default())
+                .map_err(|e| format!("video_changed:{e}"))?;
+            path
+        } else {
+            m.source.path
+        };
+        let clip = inspect(app, &path)?;
+        if clip.digest != m.source.sha256 {
+            return Err("video_changed:".into());
+        }
+        activate(app, ws, path, clip).map(Some)
+    })
+    .await
+}
+fn choose_path(app: &AppHandle, source: &Path, ext: &str) -> Reply<Option<PathBuf>> {
+    let stem = source.file_stem().unwrap_or_default().to_string_lossy();
+    let Some(file) = app
+        .dialog()
+        .file()
+        .add_filter(ext, &[ext])
+        .set_file_name(format!("{stem}-resoglide.{ext}"))
+        .blocking_save_file()
+    else {
+        return Ok(None);
+    };
+    let path = file.into_path().map_err(err)?;
+    if kind(&path).is_none_or(|c| c.extension() != ext) {
+        return Err("video_format:".into());
+    }
+    if path.symlink_metadata().is_ok() {
+        return Err("video_exists:".into());
+    }
+    Ok(Some(path))
+}
+
+#[tauri::command]
+pub async fn video_destination(app: AppHandle, format: String) -> Reply<Option<String>> {
+    task(app, move |app, ws| {
+        let clip = ws.video.as_mut().ok_or("video_job:")?;
+        let ext = clip
+            .details
+            .formats
+            .iter()
+            .find(|f| f.ext == format)
+            .ok_or("video_format:")?
+            .ext;
+        let Some(path) = choose_path(app, &ws.source, ext)? else {
+            return Ok(None);
+        };
+        clip.destination = Some(path.clone());
+        Ok(Some(path.display().to_string()))
+    })
+    .await
+}
+
+#[derive(Serialize)]
+pub struct Budget {
+    frames: Option<u64>,
+    uncertain: bool,
+    temp: u64,
+    output: u64,
+    same: bool,
+    required: u64,
+    final_required: u64,
+    free: u64,
+    final_free: u64,
+    fits: bool,
+    destination: Option<String>,
+}
+
+fn cost(
+    clip: &Clip,
+    mode: Option<FrameRateEnhancement>,
+    out: FrameFormat,
+    root: &Path,
+    parent: &Path,
+) -> Reply<DiskSpaceEstimate> {
+    let limits = VideoLimits::default();
+    let timing = &clip.timing;
+    Ok(estimate_disk_space(
+        out,
+        timing.reliable_total_frames,
+        clip.meta.file_size,
+        clip.meta.primary_video.decoded_frame_format(),
+        timing.source_duration_secs,
+        timing.effective_frame_rate,
+        select_checkpoint_codec(&clip.runtime.capabilities, None).map_err(err)?,
+        segment_length(timing, None, &limits),
+        root,
+        parent,
+        &limits,
+    )
+    .with_interpolation(timing.effective_frame_rate, mode))
+}
+
+#[tauri::command]
+pub async fn video_budget(
+    app: AppHandle,
+    plan: Plan,
+    format: String,
+    width: u32,
+    height: u32,
+) -> Reply<Budget> {
+    task(app, move |app, ws| {
+        let clip = ws.video.as_mut().ok_or("video_job:")?;
+        if plan.target.is_some() && clip.timing.video_duration_ticks.is_none() {
+            resoglide_core::reset();
+            measure_duration(
+                &clip.runtime,
+                &clip.meta,
+                &mut clip.timing,
+                &VideoLimits::default(),
+            )
+            .map_err(err)?;
+        }
+        let path = clip
+            .destination
+            .as_ref()
+            .filter(|p| kind(p).is_some_and(|v| v.extension() == format));
+        let store = workspace(app)?;
+        let parent = path.unwrap_or(&ws.source).parent().ok_or("video_format:")?;
+        let mode = interpolation(plan.target, clip.details.fps, clip.details.mode)?;
+        let limits = VideoLimits::default();
+        let timing = &clip.timing;
+        let frames = planned_frames(timing, mode, &limits).map_err(err)?;
+        let out = FrameFormat::rgb24(width, height);
+        out.validate(&limits).map_err(err)?;
+        let est = cost(clip, mode, out, store.root(), parent)?;
+        let free = est.available(store.root(), parent).map_err(err)?;
+        Ok(Budget {
+            frames,
+            uncertain: timing.video_duration_ticks.is_none()
+                || timing.reliable_total_frames.is_none(),
+            temp: est.estimated_checkpoint_bytes,
+            output: est.estimated_final_output_bytes,
+            same: est.same_volume,
+            required: est.required_workspace_bytes,
+            final_required: est.required_output_bytes,
+            free: free.0,
+            final_free: free.1,
+            fits: est.fits(free),
+            destination: path.map(|p| p.display().to_string()),
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn save_subtitle(
+    app: AppHandle,
+    index: usize,
+    queued: Option<String>,
+) -> Reply<Option<String>> {
+    task(app, move |app, ws| {
+        resoglide_core::reset();
+        let item = queued
+            .map(|id| serial::subtitle_source(app, &id))
+            .transpose()?;
+        let (source, clip) = match &item {
+            Some((path, clip)) => (path, clip),
+            None => (&ws.source, ws.video.as_ref().ok_or("video_job:")?),
+        };
+        let sub = clip
+            .meta
+            .subtitles
+            .iter()
+            .find(|s| s.index == index)
+            .ok_or("video_input:")?;
+        let (ext, _) = sub.sidecar().ok_or("video_format:")?;
+        let stem = source.file_stem().unwrap_or_default().to_string_lossy();
+        let Some(file) = app
+            .dialog()
+            .file()
+            .add_filter(ext, &[ext])
+            .set_file_name(format!("{stem}.sub-{index}.{ext}"))
+            .blocking_save_file()
+        else {
+            return Ok(None);
+        };
+        let path = file.into_path().map_err(err)?;
+        if path.extension().and_then(|s| s.to_str()) != Some(ext) || path.symlink_metadata().is_ok()
+        {
+            return Err("video_exists:".into());
+        }
+        if sha256_file_streaming(source).map_err(err)?.0 != clip.digest {
+            return Err("video_changed:".into());
+        }
+        export_subtitle(&clip.runtime, source, sub, &path).map_err(err)?;
+        Ok(Some(path.display().to_string()))
+    })
+    .await
+}
+
 fn video_spec(id: &str) -> Option<&'static resoglide_core::models::Model> {
     resoglide_core::models::find(id).filter(|m| m.kind == resoglide_core::models::ModelKind::Video)
 }
@@ -296,6 +598,7 @@ pub enum Export {
 fn video_result<T>(result: Result<T, VideoError>) -> Reply<Option<T>> {
     match result {
         Err(VideoError::SavedForLater) => Ok(None),
+        Err(e @ VideoError::InsufficientDiskSpace { .. }) => Err(format!("video_space:{e}")),
         other => other.map(Some).map_err(err),
     }
 }
@@ -303,249 +606,280 @@ fn video_result<T>(result: Result<T, VideoError>) -> Reply<Option<T>> {
 #[tauri::command]
 pub async fn process_video(
     app: AppHandle,
-    mut settings: Settings,
+    settings: Settings,
     plan: Plan,
 ) -> Reply<Option<Export>> {
     task(app, move |app, ws| {
-        let _job = app
-            .state::<crate::updater::MaintenanceGate>()
-            .begin_job(crate::updater::JobKind::Video)?;
         resoglide_core::reset();
-        let clip = ws.video.as_ref().ok_or("video_job:")?;
-        let runtime = crate::payload::video(app)?;
-        if runtime != clip.runtime {
-            return Err("ffmpeg:changed".into());
-        }
-        let store = workspace(app)?;
-        let mut spatial = plan.spatial;
-        let mut opts = VideoEnhanceOptions {
-            accel_mode: if plan.software {
-                MediaAccelMode::CpuOnly
-            } else {
-                MediaAccelMode::Automatic
-            },
-            ..Default::default()
-        };
-        let mut rec = RecoveryOptions {
-            job_id: plan.resume.clone(),
-            cleanup_policy: CleanupPolicy::RemoveJobDirOnComplete,
-            ..Default::default()
-        };
-        let mut previous = None;
-        if let Some(id) = plan.resume {
-            let m = manifest(&store, &id, &ws.source)?;
-            if !supported_job(&m.model.model_id, m.output.interpolation) {
-                return Err("video_job:".into());
-            }
-            spatial = m.model.model_id != "deterministic";
-            settings.model = m.model.model_id;
-            settings.scale = m.enhancement.scale;
-            settings.width = m.enhancement.target_width;
-            settings.height = m.enhancement.target_height;
-            settings.denoise = m.enhancement.denoise as u8;
-            settings.processor = Some(m.execution.processor_preference.as_str().into());
-            settings.format = m.output.container.extension().into();
-            opts.audio_policy = m.audio.policy;
-            rec.interpolation = m.output.interpolation;
-            previous = Some(m.output.output_path);
-        } else {
-            rec.interpolation = interpolation(plan.target, clip.details.fps, clip.details.mode)?;
-            if plan.copy {
-                opts.audio_policy = AudioCodecPolicy::CopyOnly;
-            }
-        }
-        let format = clip
-            .details
-            .formats
-            .iter()
-            .find(|f| {
-                f.ext == settings.format
-                    && (opts.audio_policy != AudioCodecPolicy::CopyOnly || f.copy)
-            })
-            .ok_or("video_format:")?;
-        let ext = format.ext;
-        let v = &clip.meta.primary_video;
-        let preference = settings.normalize()?;
-        let use_rife = rec.interpolation.is_some_and(FrameRateEnhancement::is_rife);
-        rec.rife_preference = preference;
-        if use_rife {
-            let lib = Library::new(app)?;
-            let rife_spec = resoglide_core::models::find("rife").ok_or("model_selection:")?;
-            lib.load(rife_spec)?;
-            rec.rife_model_path = Some(lib.path(rife_spec)?);
-        }
-        let (w, h) = if spatial {
-            video_spec(&settings.model).ok_or("model_selection:")?;
-            settings.denoise = 0;
-            let spec = settings.spec()?;
-            opts.scale = settings.scale;
-            opts.target_width = settings.width;
-            opts.target_height = settings.height;
-            opts.denoise = settings.denoise.try_into()?;
-            let profile = clip
-                .runtime
-                .capabilities
-                .baseline_profile(Container::from_extension(ext).unwrap(), false)
-                .map_err(err)?;
-            let (_, out) =
-                resolve_video_output_format(v.decoded_frame_format(), spec.scale, &opts, &profile)
-                    .map_err(err)?;
-            (out.width, out.height)
-        } else {
-            if rec.interpolation.is_none() || v.display_width % 2 != 0 || v.display_height % 2 != 0
-            {
-                return Err("video_format:".into());
-            }
-            settings = Settings {
-                format: ext.into(),
-                model: "RIFE v4.25 Lite".into(),
-                processor: Some(preference.as_str().into()),
-                auto: preference != resoglide_core::provider::Preference::Cpu,
-                scale: 1,
-                ..Default::default()
-            };
-            (v.display_width, v.display_height)
-        };
-        let stem = ws.source.file_stem().unwrap_or_default().to_string_lossy();
-        let mut dialog = app
-            .dialog()
-            .file()
-            .add_filter(ext, &[ext])
-            .set_file_name(format!("{stem}-resoglide.{ext}"));
-        if let Some(p) = &previous {
-            dialog = dialog
-                .set_directory(p.parent().ok_or("video_job:")?)
-                .set_file_name(p.file_name().ok_or("video_job:")?.to_string_lossy());
-        }
-        let Some(file) = dialog.blocking_save_file() else {
-            return Ok(None);
-        };
-        let path = file.into_path().map_err(err)?;
-        if kind(&path).is_none_or(|c| c.extension() != ext) || previous.is_some_and(|p| p != path) {
-            return Err("video_format:".into());
-        }
-        if path.symlink_metadata().is_ok() {
-            return Err("video_exists:".into());
-        }
-        if sha256_file_streaming(&ws.source).map_err(err)?.0 != clip.digest {
-            return Err("video_changed:".into());
-        }
-        #[cfg(feature = "private-media")]
-        crate::payload::private_config(&app.path().resource_dir().map_err(err)?)?;
-        let start = history::now();
-        let _session = super::media_session(app, true)?;
-        let timer = resoglide_core::control::ActiveTimer::now();
-        let mut active_job = rec.job_id.clone();
-        let result = (|| -> Reply<Option<(String, Codecs)>> {
-            let report = |p: VideoProgress| {
-                if let Some(id) = p.job_id.as_ref() {
-                    active_job = Some(id.clone());
-                }
-                let _ = app.emit(
-                    "video-progress",
-                    (
-                        format!("{:?}", p.stage),
-                        p.completed_frames,
-                        p.total_frames,
-                        p.eta_secs,
-                        p.provider,
-                        p.frame_tiles_done,
-                        p.frame_tiles_total,
-                    ),
-                );
-            };
-            if spatial {
-                let lib = Library::new(app)?;
-                let _lease = lib.lease()?;
-                assets::init(app)?;
-                let spec = settings.spec()?;
-                let _pin = lib.pin(spec, false)?;
-                let cached = crate::library::Warmup::take(app, spec.kind);
-                let mut runner = lib.runner(spec, preference, cached)?;
-                let result = video_result(enhance_video_resumable(
-                    &clip.runtime,
-                    &mut runner,
-                    &store,
-                    &ws.source,
-                    &path,
-                    &opts,
-                    &rec,
-                    report,
-                ))?;
-                Ok(result.map(|result| {
-                    (
-                        result.summary.provider,
-                        Codecs::new(result.summary.decode.decoder, result.summary.encode),
-                    )
-                }))
-            } else {
-                crate::library::Warmup::discard(app);
-                if use_rife {
-                    assets::init(app)?;
-                }
-                let result = video_result(run_checkpointed_pipeline(
-                    &clip.runtime,
-                    &store,
-                    &ws.source,
-                    &path,
-                    &mut IdentityProcessor,
-                    &opts,
-                    &rec,
-                    report,
-                ))?;
-                Ok(result
-                    .map(|result| (result.provider, Codecs::new(result.decoder, result.encode))))
-            }
-        })();
-        if matches!(result, Ok(None)) {
-            return Ok(Some(Export::Deferred { checkpoint: true }));
-        }
-        if matches!(&result, Err(e) if e == "Cancelled")
-            && let Some(id) = active_job.as_deref()
-            && store
-                .job_dir(id)
-                .ok()
-                .and_then(|dir| load_manifest(&dir, &VideoLimits::default()).ok())
-                .is_some_and(|m| m.state == VideoJobState::Cancelled)
-        {
-            let _ = store.cleanup_job(id);
-        }
-        let record = history::Record {
-            id: String::new(),
-            start,
-            end: history::now(),
-            elapsed: timer.elapsed().as_millis() as u64,
-            batch: false,
-            source: ws.source.clone(),
-            output: result.is_ok().then(|| path.clone()),
-            w: v.display_width,
-            h: v.display_height,
-            frames: v.exact_frame_count.unwrap_or_default() as u32,
-            gif: false,
-            settings,
-            state: super::outcome(&result),
-            digest: None,
-        };
-        history::save(app, |s| s.append(vec![record]));
-        let (provider, codecs) = result
-            .map_err(|e| {
-                if e == "Cancelled" || e.starts_with("model_") || e.starts_with("runtime_") {
-                    e
-                } else {
-                    format!("video_failed:{e}")
-                }
-            })?
-            .ok_or("video_job:")?;
-        app.state::<Media>().set(1, &path, kind(&path).unwrap())?;
-        Ok(Some(Export::Finished {
-            codecs,
-            provider,
-            path: path.display().to_string(),
-            w,
-            h,
-        }))
+        export(app, ws, settings, plan, None)
     })
     .await
+}
+
+fn export(
+    app: &AppHandle,
+    ws: &mut Workspace,
+    mut settings: Settings,
+    plan: Plan,
+    queued: Option<&str>,
+) -> Reply<Option<Export>> {
+    let _job = app
+        .state::<crate::updater::MaintenanceGate>()
+        .begin_job(crate::updater::JobKind::Video)?;
+    let clip = ws.video.as_mut().ok_or("video_job:")?;
+    let runtime = crate::payload::video(app)?;
+    if runtime != clip.runtime {
+        return Err("ffmpeg:changed".into());
+    }
+    let store = workspace(app)?;
+    let mut spatial = plan.spatial;
+    let mut opts = VideoEnhanceOptions {
+        accel_mode: if plan.software {
+            MediaAccelMode::CpuOnly
+        } else {
+            MediaAccelMode::Automatic
+        },
+        ..Default::default()
+    };
+    let mut rec = RecoveryOptions {
+        job_id: plan.resume.clone().or_else(|| queued.map(str::to_owned)),
+        cleanup_policy: CleanupPolicy::RemoveJobDirOnComplete,
+        ..Default::default()
+    };
+    let mut previous = None;
+    let mut published = false;
+    let plan_is_new = plan.resume.is_none();
+    if let Some(id) = plan.resume {
+        let m = saved(&store, &id)?;
+        if ws.source != m.source.path || clip.digest != m.source.sha256 {
+            return Err("video_changed:".into());
+        }
+        opts.accel_mode = m.output.accel_mode;
+        if !supported_job(&m.model.model_id, m.output.interpolation) {
+            return Err("video_job:".into());
+        }
+        spatial = m.model.model_id != "deterministic";
+        settings.model = m.model.model_id;
+        settings.scale = m.enhancement.scale;
+        settings.width = m.enhancement.target_width;
+        settings.height = m.enhancement.target_height;
+        settings.denoise = m.enhancement.denoise as u8;
+        settings.processor = Some(m.execution.processor_preference.as_str().into());
+        settings.format = m.output.container.extension().into();
+        opts.audio_policy = m.audio.policy;
+        rec.interpolation = m.output.interpolation;
+        published = m.workspace.expected_final_sha256.is_some();
+        previous = Some(m.output.output_path);
+    } else {
+        rec.interpolation = interpolation(plan.target, clip.details.fps, clip.details.mode)?;
+        if plan.copy {
+            opts.audio_policy = AudioCodecPolicy::CopyOnly;
+        }
+    }
+    let format = clip
+        .details
+        .formats
+        .iter()
+        .find(|f| {
+            f.ext == settings.format && (opts.audio_policy != AudioCodecPolicy::CopyOnly || f.copy)
+        })
+        .ok_or("video_format:")?;
+    let ext = format.ext;
+    let v = &clip.meta.primary_video;
+    let preference = settings.normalize()?;
+    let use_rife = rec.interpolation.is_some_and(FrameRateEnhancement::is_rife);
+    rec.rife_preference = preference;
+    if use_rife {
+        let lib = Library::new(app)?;
+        let rife_spec = resoglide_core::models::find("rife").ok_or("model_selection:")?;
+        lib.load(rife_spec)?;
+        rec.rife_model_path = Some(lib.path(rife_spec)?);
+    }
+    let (w, h) = if spatial {
+        video_spec(&settings.model).ok_or("model_selection:")?;
+        settings.denoise = 0;
+        let spec = settings.spec()?;
+        opts.scale = settings.scale;
+        opts.target_width = settings.width;
+        opts.target_height = settings.height;
+        opts.denoise = settings.denoise.try_into()?;
+        let profile = clip
+            .runtime
+            .capabilities
+            .baseline_profile(Container::from_extension(ext).unwrap(), false)
+            .map_err(err)?;
+        let (_, out) =
+            resolve_video_output_format(v.decoded_frame_format(), spec.scale, &opts, &profile)
+                .map_err(err)?;
+        (out.width, out.height)
+    } else {
+        if rec.interpolation.is_none() || v.display_width % 2 != 0 || v.display_height % 2 != 0 {
+            return Err("video_format:".into());
+        }
+        settings = Settings {
+            format: ext.into(),
+            model: "RIFE v4.25 Lite".into(),
+            processor: Some(preference.as_str().into()),
+            auto: preference != resoglide_core::provider::Preference::Cpu,
+            scale: 1,
+            ..Default::default()
+        };
+        (v.display_width, v.display_height)
+    };
+    let path = if let Some(path) = previous {
+        path
+    } else if let Some(path) = clip
+        .destination
+        .as_ref()
+        .filter(|p| kind(p).is_some_and(|v| v.extension() == ext))
+    {
+        path.clone()
+    } else if let Some(path) = choose_path(app, &ws.source, ext)? {
+        path
+    } else {
+        return Ok(None);
+    };
+    if kind(&path).is_none_or(|c| c.extension() != ext) {
+        return Err("video_format:".into());
+    }
+    if path.symlink_metadata().is_ok() && !published {
+        return Err("video_exists:".into());
+    }
+    if sha256_file_streaming(&ws.source).map_err(err)?.0 != clip.digest {
+        return Err("video_changed:".into());
+    }
+    #[cfg(feature = "private-media")]
+    crate::payload::private_config(&app.path().resource_dir().map_err(err)?)?;
+    if plan_is_new {
+        let mode = rec.interpolation;
+        let limits = &opts.limits;
+        if mode.is_some() {
+            measure_duration(&clip.runtime, &clip.meta, &mut clip.timing, limits).map_err(err)?;
+        }
+        planned_frames(&clip.timing, mode, limits).map_err(err)?;
+        let parent = path.parent().ok_or("video_format:")?;
+        cost(clip, mode, FrameFormat::rgb24(w, h), store.root(), parent)?
+            .check(store.root(), parent, false)
+            .map_err(|e| format!("video_space:{e}"))?;
+    }
+    let start = history::now();
+    let _session = super::media_session(app, true)?;
+    let timer = resoglide_core::control::ActiveTimer::now();
+    let mut active_job = rec.job_id.clone();
+    let result = (|| -> Reply<Option<(String, Codecs)>> {
+        let report = |p: VideoProgress| {
+            if let Some(id) = p.job_id.as_ref() {
+                active_job = Some(id.clone());
+            }
+            let _ = app.emit(
+                "video-progress",
+                (
+                    format!("{:?}", p.stage),
+                    p.completed_frames,
+                    p.total_frames,
+                    p.eta_secs,
+                    p.provider,
+                    p.frame_tiles_done,
+                    p.frame_tiles_total,
+                ),
+            );
+        };
+        if spatial {
+            let lib = Library::new(app)?;
+            let _lease = lib.lease()?;
+            assets::init(app)?;
+            let spec = settings.spec()?;
+            let _pin = lib.pin(spec, false)?;
+            let cached = crate::library::Warmup::take(app, spec.kind);
+            let mut runner = lib.runner(spec, preference, cached)?;
+            let result = video_result(enhance_video_resumable(
+                &clip.runtime,
+                &mut runner,
+                &store,
+                &ws.source,
+                &path,
+                &opts,
+                &rec,
+                report,
+            ))?;
+            Ok(result.map(|result| {
+                (
+                    result.summary.provider,
+                    Codecs::new(result.summary.decode.decoder, result.summary.encode),
+                )
+            }))
+        } else {
+            crate::library::Warmup::discard(app);
+            if use_rife {
+                assets::init(app)?;
+            }
+            let result = video_result(run_checkpointed_pipeline(
+                &clip.runtime,
+                &store,
+                &ws.source,
+                &path,
+                &mut IdentityProcessor,
+                &opts,
+                &rec,
+                report,
+            ))?;
+            Ok(result.map(|result| (result.provider, Codecs::new(result.decoder, result.encode))))
+        }
+    })();
+    if matches!(result, Ok(None)) {
+        return Ok(Some(Export::Deferred { checkpoint: true }));
+    }
+    if matches!(&result, Err(e) if e == "Cancelled")
+        && let Some(id) = active_job.as_deref()
+        && store
+            .job_dir(id)
+            .ok()
+            .and_then(|dir| load_manifest(&dir, &VideoLimits::default()).ok())
+            .is_some_and(|m| m.state == VideoJobState::Cancelled)
+    {
+        let _ = store.cleanup_job(id);
+    }
+    let record = history::Record {
+        id: String::new(),
+        start,
+        end: history::now(),
+        elapsed: timer.elapsed().as_millis() as u64,
+        batch: false,
+        source: ws.source.clone(),
+        output: result.is_ok().then(|| path.clone()),
+        w: v.display_width,
+        h: v.display_height,
+        frames: v.exact_frame_count.unwrap_or_default() as u32,
+        gif: false,
+        settings,
+        state: super::outcome(&result),
+        digest: None,
+    };
+    history::save(app, |s| s.append(vec![record]));
+    let (provider, codecs) = result
+        .map_err(|e| {
+            if e == "Cancelled"
+                || e.starts_with("model_")
+                || e.starts_with("runtime_")
+                || e.starts_with("video_space:")
+            {
+                e
+            } else {
+                format!("video_failed:{e}")
+            }
+        })?
+        .ok_or("video_job:")?;
+    if queued.is_none() {
+        clip.destination = None;
+        app.state::<Media>().set(1, &path, kind(&path).unwrap())?;
+    }
+    Ok(Some(Export::Finished {
+        codecs,
+        provider,
+        path: path.display().to_string(),
+        w,
+        h,
+    }))
 }
 #[test]
 fn video_models_are_exclusive() {
@@ -597,4 +931,24 @@ fn user_cancelled_jobs_are_hidden_from_checkpoints() {
     assert!(is_checkpoint_visible(VideoJobState::Finalizing));
     assert!(is_checkpoint_visible(VideoJobState::Interrupted));
     assert!(is_checkpoint_visible(VideoJobState::Resumable));
+}
+
+#[test]
+fn site_contract_matches_catalog_and_processing_limits() {
+    let contract: serde_json::Value =
+        serde_json::from_str(include_str!("../../assets/video.json")).unwrap();
+    let limits = VideoLimits::default();
+    assert_eq!(contract["inputFrames"], limits.max_frames);
+    assert_eq!(contract["seconds"], limits.max_duration_secs as u64);
+    assert_eq!(contract["fps"], MAX_INTERPOLATION_FPS);
+    assert_eq!(
+        contract["outputFrames"],
+        MAX_VIDEO_SECONDS * MAX_INTERPOLATION_FPS
+    );
+    let catalog: serde_json::Map<_, _> = resoglide_core::models::CATALOG
+        .iter()
+        .filter(|m| m.kind != resoglide_core::models::ModelKind::Upscale)
+        .map(|m| (m.id.to_owned(), serde_json::Value::from(m.name)))
+        .collect();
+    assert_eq!(contract["models"].as_object(), Some(&catalog));
 }

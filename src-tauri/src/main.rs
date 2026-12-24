@@ -85,6 +85,7 @@ async fn task<T: Send + 'static>(
 enum Opened {
     Single(Info),
     Batch(queue::Queue),
+    Videos { videos: Vec<video::serial::Entry> },
 }
 
 #[tauri::command]
@@ -93,6 +94,7 @@ async fn open_image(
     drop_id: Option<u32>,
     batch: bool,
     initial: queue::Settings,
+    video_options: Option<video::serial::Options>,
 ) -> Reply<Option<Opened>> {
     task(app, move |app, ws| {
         resoglide_core::reset();
@@ -124,6 +126,10 @@ async fn open_image(
                 .collect::<Reply<Vec<_>>>()?
         };
         if paths.iter().any(|p| video::kind(p).is_some()) {
+            if paths.len() > 1 && paths.iter().all(|p| video::kind(p).is_some()) {
+                let videos = video::serial::append(app, paths, video_options.ok_or("video_job:")?)?;
+                return Ok(Some(Opened::Videos { videos }));
+            }
             if batch || paths.len() != 1 {
                 return Err("video_single:".into());
             }
@@ -476,6 +482,11 @@ fn main() {
         })
         .manage(Mutex::new(queue::Queue::unopened()))
         .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event
+                && video::preview::cancel_on_close()
+            {
+                api.prevent_close();
+            }
             if let WindowEvent::DragDrop(event) = event {
                 match event {
                     DragDropEvent::Drop { paths, .. } => {
@@ -495,6 +506,13 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             video::process_video,
             video::video_jobs,
+            video::open_checkpoint,
+            video::video_budget,
+            video::preview::preview_video,
+            video::preview::close_preview,
+            video::video_destination,
+            video::serial::video_queue,
+            video::save_subtitle,
             history::history,
             history::open_history,
             history::reprocess,

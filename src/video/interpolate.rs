@@ -101,7 +101,10 @@ impl Grid {
                 "Target FPS must exceed the source average frame rate",
             ));
         }
-        if rate.num > 65535 || rate.den > 65535 || rate.num > 120 * rate.den {
+        if rate.num > 65535
+            || rate.den > 65535
+            || rate.num > super::MAX_INTERPOLATION_FPS * rate.den
+        {
             return Err(timing("Target exceeds 120 FPS or encoder rational limits"));
         }
         let duration = src.video_duration_ticks.filter(|d| *d > 0).ok_or_else(|| {
@@ -120,7 +123,12 @@ impl Grid {
             .checked_mul(rate.num.into())
             .ok_or_else(|| timing("Duration overflow"))?;
         let count = numerator.div_ceil(u128::from(source_tb.den) * u128::from(rate.den));
-        if count > limits.max_frames.into() {
+        // Respect explicitly tighter work budgets. The standard input cap
+        // applies only to decoding. Output is bounded by duration and rate.
+        if count > u128::from(super::MAX_VIDEO_SECONDS * super::MAX_INTERPOLATION_FPS)
+            || (limits.max_frames < VideoLimits::default().max_frames
+                && count > limits.max_frames.into())
+        {
             return Err(VideoError::LimitExceeded(format!(
                 "Interpolation requires {count} output frames"
             )));
@@ -481,14 +489,15 @@ impl Interpolator {
         video: &super::VideoStreamInfo,
         n: u64,
         pts: i64,
-    ) -> Result<(), VideoError> {
+    ) -> Result<f64, VideoError> {
         let g = self.grid;
         let origin = self.origin.ok_or_else(|| timing("Missing source start"))?;
         let expected = g.timestamp(origin, n)?.pts_secs.ok_or_else(Self::fail)?;
-        if (video.time_base.ticks_to_secs(pts) - expected).abs() > 0.002 || n >= g.count {
+        let diff = (video.time_base.ticks_to_secs(pts) - expected).abs();
+        if diff > 0.002 || n >= g.count {
             return Err(Self::fail());
         }
-        Ok(())
+        Ok(diff)
     }
 
     pub(super) fn check_end(
@@ -535,6 +544,29 @@ mod tests {
             first_packet_pts: Some(0),
             video_duration_ticks: Some(frames),
         }
+    }
+
+    #[test]
+    fn long_interpolation_keeps_input_and_output_budgets_separate() {
+        let limits = VideoLimits::default();
+        let mode = FrameRateEnhancement::RifeTarget(Rational { num: 120, den: 1 });
+        for count in [500_000, 500_001, 864_000, 864_001] {
+            let mut src = timing_info(Rational::parse("30").unwrap(), (count + 3) / 4);
+            src.source_time_base = Rational { num: 1, den: 120 };
+            src.video_duration_ticks = Some(count);
+            let grid = Grid::new(mode, &src, &limits);
+            if count > 864_000 {
+                assert!(grid.is_err());
+            } else {
+                let g = grid.unwrap();
+                assert_eq!(g.count, count as u64);
+                assert_eq!(
+                    g.timestamp(0, g.count - 1).unwrap().pts,
+                    Some((count - 1) * g.step)
+                );
+            }
+        }
+        assert_eq!(limits.max_frames, 500_000);
     }
 
     #[test]

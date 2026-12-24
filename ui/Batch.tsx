@@ -483,7 +483,10 @@ export function Batch({
 					</ol>
 				)}
 			</section>
-			<aside className={`batch-settings ${drawer ? "shown" : ""}`}>
+			<aside
+				id="batch-inspector"
+				className={`batch-settings ${drawer ? "shown" : ""}`}
+			>
 				<h2>
 					<SlidersHorizontal />
 					{selectedJob ? t("File settings", "Dosya ayarları") : title}
@@ -731,11 +734,16 @@ export function Batch({
 				<button
 					type="button"
 					ref={toggle}
+					aria-controls="batch-inspector"
 					aria-expanded={drawer}
 					onClick={() => (drawer ? hide() : show(true))}
 				>
 					<SlidersHorizontal />
-					{q.destination ? t("Settings", "Ayarlar") : folder}
+					{drawer
+						? t("Close panel", "Paneli kapat")
+						: q.destination
+							? t("Settings", "Ayarlar")
+							: folder}
 				</button>
 				{action}
 			</div>

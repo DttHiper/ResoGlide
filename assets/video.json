@@ -1,0 +1,11 @@
+{
+  "models": {
+    "animevideov3": "AnimeVideo-v3",
+    "general-x4v3": "General-x4v3",
+    "rife": "RIFE v4.25 Lite"
+  },
+  "seconds": 7200,
+  "inputFrames": 500000,
+  "outputFrames": 864000,
+  "fps": 120
+}

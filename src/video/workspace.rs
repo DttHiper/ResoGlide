@@ -11,7 +11,10 @@
 //!   in-process (threads) and across OS processes via `fs2` file locks.
 //! - Never deletes original user media, destination outputs or unrelated files.
 
-use crate::video::{FrameFormat, Rational, VideoError, VideoLimits, checkpoint::CheckpointCodec};
+use crate::video::{
+    FrameFormat, FrameRateEnhancement, Rational, VideoError, VideoLimits,
+    checkpoint::CheckpointCodec,
+};
 use fs2::FileExt;
 use std::{
     collections::HashSet,
@@ -573,30 +576,100 @@ pub fn estimate_disk_space(
     let out_px = output_format.pixel_count().max(1);
     let pixel_ratio = (out_px as f64 / in_px as f64).clamp(1.0, 4.0);
     let scaled_source = ((source_bytes as f64) * pixel_ratio * 1.25).ceil() as u64;
+    // The 12 Mbit/s floor assumes ordinary footage. At very low source
+    // rates cap it at 64 KiB per frame before scaling to the target rate.
+    let floor_per_second = (effective_fps.as_f64() * 65_536.0).min(1_500_000.0);
     let duration_floor = duration_secs
         .filter(|&d| d > 0.0)
-        .map(|d| (d * 1_500_000.0).ceil() as u64)
+        .map(|d| (d * floor_per_second).ceil() as u64)
         .unwrap_or(0);
     let estimated_final_output_bytes = scaled_source.max(duration_floor).max(64 * 1024);
 
-    let reserve_bytes = limits.min_free_disk_bytes;
-    let same_volume = paths_on_same_volume(workspace_dir, output_dir);
-    let required_output_bytes = estimated_final_output_bytes.saturating_add(reserve_bytes);
-    let required_workspace_bytes = if same_volume {
-        estimated_checkpoint_bytes
-            .saturating_add(estimated_final_output_bytes)
-            .saturating_add(reserve_bytes)
-    } else {
-        estimated_checkpoint_bytes.saturating_add(reserve_bytes)
-    };
-
-    DiskSpaceEstimate {
+    DiskSpaceEstimate::new(
         estimated_checkpoint_bytes,
         estimated_final_output_bytes,
-        reserve_bytes,
-        required_workspace_bytes,
-        required_output_bytes,
-        same_volume,
+        limits.min_free_disk_bytes,
+        paths_on_same_volume(workspace_dir, output_dir),
+    )
+}
+
+impl DiskSpaceEstimate {
+    fn new(
+        estimated_checkpoint_bytes: u64,
+        estimated_final_output_bytes: u64,
+        reserve_bytes: u64,
+        same_volume: bool,
+    ) -> Self {
+        let required_output_bytes = estimated_final_output_bytes.saturating_add(reserve_bytes);
+        let required_workspace_bytes = estimated_checkpoint_bytes.saturating_add(if same_volume {
+            required_output_bytes
+        } else {
+            reserve_bytes
+        });
+        Self {
+            estimated_checkpoint_bytes,
+            estimated_final_output_bytes,
+            reserve_bytes,
+            required_workspace_bytes,
+            required_output_bytes,
+            same_volume,
+        }
+    }
+
+    /// Interpolation runs during assembly. Scale the entire compressed estimate,
+    /// including its low-bitrate floor, while keeping source-rate checkpoints.
+    pub fn with_interpolation(self, source: Rational, mode: Option<FrameRateEnhancement>) -> Self {
+        let factor = match mode {
+            None => return self,
+            Some(FrameRateEnhancement::Double | FrameRateEnhancement::RifeDouble) => 2.0,
+            Some(FrameRateEnhancement::Target(rate) | FrameRateEnhancement::RifeTarget(rate)) => {
+                rate.as_f64() / source.as_f64()
+            }
+        };
+        Self::new(
+            self.estimated_checkpoint_bytes,
+            (self.estimated_final_output_bytes as f64 * factor).ceil() as u64,
+            self.reserve_bytes,
+            self.same_volume,
+        )
+    }
+
+    pub fn available(&self, workspace: &Path, output: &Path) -> Result<(u64, u64), VideoError> {
+        let a = fs2::available_space(workspace)?;
+        Ok((
+            a,
+            if self.same_volume {
+                a
+            } else {
+                fs2::available_space(output)?
+            },
+        ))
+    }
+    pub fn fits(&self, free: (u64, u64)) -> bool {
+        free.0 >= self.required_workspace_bytes
+            && (self.same_volume || free.1 >= self.required_output_bytes)
+    }
+    pub fn check(
+        &self,
+        workspace: &Path,
+        output: &Path,
+        recoverable: bool,
+    ) -> Result<(), VideoError> {
+        let free = self.available(workspace, output)?;
+        if self.fits(free) {
+            return Ok(());
+        }
+        let (path, available_bytes, required_bytes) = if free.0 < self.required_workspace_bytes {
+            (workspace, free.0, self.required_workspace_bytes)
+        } else {
+            (output, free.1, self.required_output_bytes)
+        };
+        Err(VideoError::InsufficientDiskSpace {
+            path: path.into(),
+            available_bytes,
+            required_bytes,
+            recoverable,
+        })
     }
 }
 
@@ -631,6 +704,10 @@ fn paths_on_same_volume(a: &Path, b: &Path) -> bool {
     #[cfg(windows)]
     {
         use std::path::Component;
+        // Workspace paths are canonical (verbatim drive or UNC prefix).
+        // Save dialogs generally return ordinary drive paths.
+        let a = fs::canonicalize(a).unwrap_or_else(|_| a.to_owned());
+        let b = fs::canonicalize(b).unwrap_or_else(|_| b.to_owned());
         match (a.components().next(), b.components().next()) {
             (Some(Component::Prefix(pa)), Some(Component::Prefix(pb))) => pa == pb,
             _ => false,
@@ -803,6 +880,61 @@ mod tests {
             Err(VideoError::UnsafeWorkspacePath(_))
         ));
         assert_eq!(fs::read(&outside).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn low_bitrate_interpolation_scales_final_size_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fmt = FrameFormat::rgb24(16, 16);
+        let fps = Rational::new(30000, 1001).unwrap();
+        let base = estimate_disk_space(
+            fmt,
+            Some(300),
+            9000,
+            fmt,
+            Some(10.0),
+            fps,
+            CheckpointCodec::Ffv1Nut,
+            60,
+            tmp.path(),
+            tmp.path(),
+            &VideoLimits::default(),
+        );
+        let target = FrameRateEnhancement::RifeTarget(Rational::new(120, 1).unwrap());
+        let high = base.with_interpolation(fps, Some(target));
+        assert_eq!(
+            base.estimated_checkpoint_bytes,
+            high.estimated_checkpoint_bytes
+        );
+        assert!(high.estimated_final_output_bytes.abs_diff(60_060_000) <= 1);
+        assert!(base.fits((base.required_workspace_bytes, 0)));
+        assert!(!high.fits((base.required_workspace_bytes, 0)));
+    }
+
+    #[test]
+    fn canonical_workspace_and_native_output_on_one_volume() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = VideoWorkspace::open_or_create(tmp.path().join("jobs")).unwrap();
+        assert!(paths_on_same_volume(store.root(), tmp.path()));
+    }
+
+    #[test]
+    fn separate_disks_cannot_borrow_free_space() {
+        let mut e = DiskSpaceEstimate {
+            estimated_checkpoint_bytes: 30,
+            estimated_final_output_bytes: 20,
+            reserve_bytes: 5,
+            required_workspace_bytes: 35,
+            required_output_bytes: 25,
+            same_volume: false,
+        };
+        assert!(!e.fits((99, 24)));
+        assert!(!e.fits((34, 99)));
+        assert!(e.fits((35, 25)));
+        e.same_volume = true;
+        e.required_workspace_bytes = 55;
+        assert!(!e.fits((54, 54)));
+        assert!(e.fits((55, 55)));
     }
 
     #[test]

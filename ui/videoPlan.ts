@@ -10,6 +10,15 @@ export type Clip = {
 	duration: number | null;
 	codec: string;
 	audio: string[];
+	subtitles: {
+		index: number;
+		language: string | null;
+		codec: string;
+		default: boolean;
+		forced: boolean;
+		formats: string[];
+		sidecar: string | null;
+	}[];
 	ffmpeg: string;
 	decoders: string[];
 	formats: {
@@ -35,7 +44,10 @@ export type Job = {
 	path: string;
 	frames: number;
 	model: string;
-	resume: boolean;
+	source: string;
+	bytes: number;
+	requires: string[];
+	reason: string | null;
 };
 export const initialVideo: Plan = {
 	software: false,
@@ -125,4 +137,15 @@ export function frameProgress(
 		tileCount,
 		value: frames + tiles / tileCount,
 	};
+}
+
+export function affectedJobs(
+	jobs: Pick<Job, "id" | "source" | "model" | "requires" | "reason">[],
+	supported?: string[] | null,
+) {
+	if (!supported) return [];
+	return jobs.filter(
+		(j) =>
+			j.reason !== "model" && j.requires.some((id) => !supported.includes(id)),
+	);
 }

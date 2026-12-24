@@ -15,7 +15,11 @@ export type Snapshot = {
 		| "installing"
 		| "restart_required"
 		| "error";
-	available: { version: string; notes: string | null } | null;
+	available: {
+		video_models?: string[] | null;
+		version: string;
+		notes: string | null;
+	} | null;
 	downloaded_bytes: number;
 	total_bytes: number | null;
 	busy_reason: string | null;

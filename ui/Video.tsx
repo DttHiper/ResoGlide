@@ -10,7 +10,54 @@ import {
 	durationLabel,
 } from "./videoPlan";
 
+export function SubtitleTracks({
+	tracks,
+	format,
+	saveSubtitle,
+	t,
+}: {
+	tracks: Clip["subtitles"];
+	format: string;
+	saveSubtitle: (i: number) => void;
+	t: Translate;
+}) {
+	return (
+		<>
+			{tracks.map((sub) => (
+				<div key={sub.index}>
+					<small>
+						#{sub.index} · {sub.language ?? "—"} · {sub.codec}
+						{sub.default && t(" · Default", " · Varsayılan")}
+						{sub.forced && t(" · Forced", " · Zorunlu")}
+					</small>
+					{sub.formats.includes(format) ? (
+						<small>{t("Included in output", "Çıktıya kopyalanacak")}</small>
+					) : (
+						<>
+							<small>
+								{t("Excluded from", "Dışarıda kalacak")} ·{" "}
+								{format.toUpperCase()}
+							</small>
+							{sub.sidecar && (
+								<button
+									type="button"
+									aria-label={`${t("Save separately", "Ayrı kaydet")} · #${sub.index} ${sub.language ?? ""} (.${sub.sidecar})`}
+									onClick={() => saveSubtitle(sub.index)}
+								>
+									{t("Save separately", "Ayrı kaydet")} (.{sub.sidecar})
+								</button>
+							)}
+						</>
+					)}
+				</div>
+			))}
+		</>
+	);
+}
+
 export function VideoOptions({
+	format,
+	saveSubtitle,
 	v,
 	p,
 	rifeReady,
@@ -18,6 +65,8 @@ export function VideoOptions({
 	change,
 	t,
 }: {
+	format: string;
+	saveSubtitle: (i: number) => void;
 	v: Clip;
 	p: Plan;
 	rifeReady: boolean;
@@ -25,6 +74,9 @@ export function VideoOptions({
 	change: (p: Plan) => void;
 	t: Translate;
 }) {
+	const excluded = v.subtitles.filter(
+		(sub) => !sub.formats.includes(format),
+	).length;
 	const target = canDouble(v) ? 0 : Math.max(60, Math.floor(v.fps) + 1);
 	return (
 		<>
@@ -58,6 +110,25 @@ export function VideoOptions({
 					))}
 				</details>
 			</div>
+			{v.subtitles.length > 0 && (
+				<details className="recover tracks">
+					<summary>
+						{t("Subtitles", "Altyazılar")} · {v.subtitles.length}
+						{excluded > 0 && (
+							<span aria-live="polite">
+								{" "}
+								· {excluded} {t("excluded", "hariç")}
+							</span>
+						)}
+					</summary>
+					<SubtitleTracks
+						tracks={v.subtitles}
+						format={format}
+						saveSubtitle={saveSubtitle}
+						t={t}
+					/>
+				</details>
+			)}
 			<div className="clip-options">
 				<label>
 					{t("Processing", "İşlem")}
@@ -143,9 +214,14 @@ export function useClip(
 	busy: boolean,
 	t: Translate,
 	cut: number,
+	qualityCut: number,
+	third?: string,
+	position?: { current: number },
+	initialTime = 0,
 ) {
 	const a = useRef<HTMLVideoElement>(null),
-		b = useRef<HTMLVideoElement>(null);
+		b = useRef<HTMLVideoElement>(null),
+		c = useRef<HTMLVideoElement>(null);
 	const [playing, play] = useState(false),
 		[muted, mute] = useState(true),
 		[volume, setVolume] = useState(100),
@@ -157,21 +233,23 @@ export function useClip(
 		if (busy) {
 			a.current?.pause();
 			b.current?.pause();
+			c.current?.pause();
 		}
 	}, [busy]);
 	useEffect(() => {
 		if (!playing || !after || noCompare) return;
 		const timer = setInterval(() => {
-			const x = a.current,
-				y = b.current;
-			if (
-				x &&
-				y &&
-				y.readyState >= 2 &&
-				!y.seeking &&
-				Math.abs(x.currentTime - y.currentTime) > 0.06
-			)
-				y.currentTime = x.currentTime;
+			const x = a.current;
+			for (const y of [b.current, c.current]) {
+				if (
+					x &&
+					y &&
+					y.readyState >= 2 &&
+					!y.seeking &&
+					Math.abs(x.currentTime - y.currentTime) > 0.04
+				)
+					y.currentTime = x.currentTime;
+			}
 		}, 100);
 		return () => clearInterval(timer);
 	}, [playing, after, noCompare]);
@@ -190,16 +268,21 @@ export function useClip(
 				preload="metadata"
 				aria-label={t("Original", "Özgün")}
 				onError={() => fail(true)}
-				onLoadedMetadata={(e) =>
+				onLoadedMetadata={(e) => {
+					if (initialTime > 0) e.currentTarget.currentTime = initialTime;
 					duration(
 						Number.isFinite(e.currentTarget.duration)
 							? e.currentTarget.duration
 							: 0,
-					)
-				}
-				onTimeUpdate={(e) => seek(e.currentTarget.currentTime)}
+					);
+				}}
+				onTimeUpdate={(e) => {
+					seek(e.currentTarget.currentTime);
+					if (position) position.current = e.currentTarget.currentTime;
+				}}
 				onSeeked={(e) => {
-					if (b.current) b.current.currentTime = e.currentTarget.currentTime;
+					for (const y of [b.current, c.current])
+						if (y) y.currentTime = e.currentTarget.currentTime;
 				}}
 				onPlay={() => {
 					setBlocked(false);
@@ -208,6 +291,7 @@ export function useClip(
 				onPause={() => {
 					play(false);
 					b.current?.pause();
+					c.current?.pause();
 				}}
 			/>
 			{compare && (
@@ -217,8 +301,20 @@ export function useClip(
 					playsInline
 					muted
 					preload="metadata"
-					aria-label={t("Result", "Sonuç")}
+					aria-label={third ? t("Fast", "Hızlı") : t("Result", "Sonuç")}
 					style={{ clipPath: `inset(0 0 0 ${cut}%)` }}
+					onError={() => disable(true)}
+				/>
+			)}
+			{compare && third && (
+				<video
+					ref={c}
+					src={third}
+					playsInline
+					muted
+					preload="metadata"
+					aria-label={t("Quality", "Kaliteli")}
+					style={{ clipPath: `inset(0 0 0 ${qualityCut}%)` }}
 					onError={() => disable(true)}
 				/>
 			)}
@@ -240,8 +336,7 @@ export function useClip(
 						disabled={busy}
 						aria-label={playing ? t("Pause", "Duraklat") : t("Play", "Oynat")}
 						onClick={() => {
-							const x = a.current,
-								y = b.current;
+							const x = a.current;
 							if (!x) return;
 							if (!x.paused) {
 								x.pause();
@@ -252,12 +347,13 @@ export function useClip(
 								if (x.error) fail(true);
 								else if (!busy) setBlocked(true);
 							});
-							if (y) {
-								y.currentTime = x.currentTime;
-								void y.play().catch(() => {
-									if (!x.paused) disable(true);
-								});
-							}
+							for (const y of [b.current, c.current])
+								if (y) {
+									y.currentTime = x.currentTime;
+									void y.play().catch(() => {
+										if (!x.paused) disable(true);
+									});
+								}
 						}}
 					>
 						{playing ? <Pause /> : <Play />}
@@ -272,8 +368,9 @@ export function useClip(
 						onChange={(e) => {
 							const n = +e.target.value;
 							seek(n);
+							if (position) position.current = n;
 							if (a.current) a.current.currentTime = n;
-							if (b.current) b.current.currentTime = n;
+							for (const y of [b.current, c.current]) if (y) y.currentTime = n;
 						}}
 					/>
 					<span>

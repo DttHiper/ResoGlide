@@ -239,44 +239,44 @@ export function Setup({
 						</p>
 					)}
 					{report?.selectable && (
-						<>
-							<details open={!state.tools}>
-								<summary>
-									{t("Install FFmpeg 6+", "FFmpeg 6+ kurulumu")}
-								</summary>
-								<p>
-									{mac
+						<details open={!state.tools}>
+							<summary>
+								{state.tools
+									? t("Change video tools", "Video araçlarını değiştir")
+									: t("Install FFmpeg 6+", "FFmpeg 6+ kurulumu")}
+							</summary>
+							<p>
+								{mac
+									? t(
+											"On supported Apple Silicon systems with Homebrew, run brew install ffmpeg. Then recheck.",
+											"Homebrew destekli Apple Silicon sistemlerde brew install ffmpeg komutunu çalıştır. Ardından tekrar kontrol et.",
+										)
+									: win
 										? t(
-												"On supported Apple Silicon systems with Homebrew, run brew install ffmpeg. Then recheck.",
-												"Homebrew destekli Apple Silicon sistemlerde brew install ffmpeg komutunu çalıştır. Ardından tekrar kontrol et.",
+												"Download a versioned win64 ZIP. Extract it to a permanent folder and select bin/ffmpeg.exe.",
+												"Sürüm numaralı win64 ZIP paketini indir. Kalıcı bir klasöre çıkar ve bin/ffmpeg.exe dosyasını seç.",
 											)
-										: win
-											? t(
-													"Download a versioned win64 ZIP. Extract it to a permanent folder and select bin/ffmpeg.exe.",
-													"Sürüm numaralı win64 ZIP paketini indir. Kalıcı bir klasöre çıkar ve bin/ffmpeg.exe dosyasını seç.",
-												)
-											: t(
-													"Use your distribution’s ffmpeg package or extract a versioned linux64 archive and select bin/ffmpeg.",
-													"Dağıtımının ffmpeg paketini kur veya sürüm numaralı linux64 arşivini çıkar ve bin/ffmpeg dosyasını seç.",
-												)}
+										: t(
+												"Use your distribution’s ffmpeg package or extract a versioned linux64 archive and select bin/ffmpeg.",
+												"Dağıtımının ffmpeg paketini kur veya sürüm numaralı linux64 arşivini çıkar ve bin/ffmpeg dosyasını seç.",
+											)}
+							</p>
+							<button
+								type="button"
+								onClick={() =>
+									invoke("installation_guide").catch(() => setGuide(true))
+								}
+							>
+								{mac ? "Homebrew" : t("Download FFmpeg", "FFmpeg indir")}{" "}
+								<ExternalLink aria-hidden />
+							</button>
+							{guide && (
+								<p role="alert">
+									{mac
+										? "https://formulae.brew.sh/formula/ffmpeg"
+										: "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases"}
 								</p>
-								<button
-									type="button"
-									onClick={() =>
-										invoke("installation_guide").catch(() => setGuide(true))
-									}
-								>
-									{mac ? "Homebrew" : t("Download FFmpeg", "FFmpeg indir")}{" "}
-									<ExternalLink aria-hidden />
-								</button>
-								{guide && (
-									<p role="alert">
-										{mac
-											? "https://formulae.brew.sh/formula/ffmpeg"
-											: "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases"}
-									</p>
-								)}
-							</details>
+							)}
 							<p>
 								{t(
 									"Only choose trusted files. ResoGlide runs FFmpeg and the matching ffprobe beside it.",
@@ -301,8 +301,8 @@ export function Setup({
 									</button>
 								)}
 							</div>
-						</>
-					)}
+						</details>
+					)}{" "}
 					{report?.issue && <p role="alert">{toolError(report.issue, tr)}</p>}
 					{failed && (
 						<p role="alert">

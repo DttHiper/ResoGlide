@@ -561,7 +561,7 @@ pub fn save_manifest_atomic(
 ) -> Result<(), VideoError> {
     manifest.validate(limits)?;
     let json_val = manifest.to_json_value();
-    let bytes = serde_json::to_vec_pretty(&json_val)
+    let bytes = serde_json::to_vec(&json_val)
         .map_err(|e| VideoError::CorruptCheckpoint(format!("Failed to serialize manifest: {e}")))?;
     if bytes.len() as u64 > limits.max_manifest_bytes {
         return Err(VideoError::LimitExceeded(format!(
@@ -682,6 +682,40 @@ fn sha256_file_streaming_inner(
         total += n as u64;
     }
     Ok((format!("{:x}", hasher.finalize()), total))
+}
+
+impl VideoWorkspace {
+    pub fn relink_source(
+        &self,
+        id: &str,
+        path: &Path,
+        limits: &VideoLimits,
+    ) -> Result<VideoJobManifest, VideoError> {
+        let dir = self.job_dir(id)?;
+        let _lock = self.acquire_execution_lock(id)?;
+        let mut m = load_manifest(&dir, limits)?;
+        let meta = fs::symlink_metadata(path)?;
+        if m.job_id != id
+            || !path.is_absolute()
+            || !meta.is_file()
+            || matches!(m.state, VideoJobState::Completed | VideoJobState::Cancelled)
+            || meta.len() != m.source.file_size
+            || sha256_file_streaming(path)?.0 != m.source.sha256
+        {
+            return Err(VideoError::CorruptCheckpoint(
+                "Source content does not match this job".into(),
+            ));
+        }
+        m.source.path = path.to_path_buf();
+        m.source.modified_unix_ms = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64);
+        m.updated_at_ms = unix_now_ms();
+        save_manifest_atomic(&dir, &m, limits)?;
+        Ok(m)
+    }
 }
 
 /// Computes lowercase hex SHA-256 of an in-memory byte slice.
@@ -1581,6 +1615,72 @@ mod tests {
             accumulated_inference_ms: 500,
             recovered_runs: 0,
         }
+    }
+
+    #[test]
+    fn full_segment_budget_fits_and_manifest_cap_still_applies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let limits = VideoLimits::default();
+        let mut m = sample_manifest(tmp.path());
+        let mut seg = m.segments.pop().unwrap();
+        for i in 0..4096 {
+            seg.segment_index = i;
+            seg.relative_path = format!("seg_{i:06}.nut");
+            seg.start_frame_index = u64::from(i) * 60;
+            seg.first_pts = i64::from(i) * 60;
+            seg.last_pts = seg.first_pts + 59;
+            m.segments.push(seg.clone());
+        }
+        assert_eq!(limits.max_manifest_bytes, 2 << 20);
+        save_manifest_atomic(tmp.path(), &m, &limits).unwrap();
+        m.segments.push(seg);
+        assert!(m.validate(&limits).is_err());
+        m.segments.pop();
+        m.last_error = Some("x".repeat(2 << 20));
+        assert!(matches!(
+            save_manifest_atomic(tmp.path(), &m, &limits),
+            Err(VideoError::LimitExceeded(_))
+        ));
+        assert_eq!(
+            load_manifest(tmp.path(), &limits).unwrap().segments.len(),
+            4096
+        );
+    }
+
+    #[test]
+    fn moved_source_requires_identical_content_and_isolated_cleanup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = VideoWorkspace::open_or_create(tmp.path().join("jobs")).unwrap();
+        let limits = VideoLimits::default();
+        let mut m = sample_manifest(tmp.path());
+        fs::write(&m.source.path, b"source").unwrap();
+        m.source.file_size = 6;
+        m.source.sha256 = sha256_bytes(b"source");
+        for id in ["first", "second"] {
+            m.job_id = id.into();
+            m.workspace.job_dir_name = format!("job-{id}");
+            save_manifest_atomic(&store.ensure_job_dir(id).unwrap(), &m, &limits).unwrap();
+        }
+        fs::create_dir(tmp.path().join("moved")).unwrap();
+        let moved = tmp.path().join("moved/input.mp4");
+        fs::rename(&m.source.path, &moved).unwrap();
+        fs::write(&m.source.path, b"forged").unwrap();
+        assert_eq!(store.list_job_ids().unwrap().len(), 2);
+        assert!(
+            store
+                .relink_source("first", &m.source.path, &limits)
+                .is_err()
+        );
+        let updated = store.relink_source("first", &moved, &limits).unwrap();
+        assert_eq!(updated.source.path, moved);
+        assert_eq!(updated.output.output_path, m.output.output_path);
+        store.cleanup_job("first").unwrap();
+        assert_eq!(
+            load_manifest(&store.job_dir("second").unwrap(), &limits).unwrap(),
+            m
+        );
+        assert_eq!(fs::read(moved).unwrap(), b"source");
+        assert_eq!(fs::read(m.source.path).unwrap(), b"forged");
     }
 
     #[test]

@@ -8,13 +8,13 @@ use std::{
 };
 use tauri::http::{Request, Response};
 #[derive(Default)]
-pub struct Media(Mutex<[Option<(File, &'static str)>; 2]>);
+pub struct Media(Mutex<[Option<(File, &'static str)>; 5]>);
 impl Media {
     pub fn set(&self, index: usize, path: &Path, kind: Container) -> Result<(), String> {
         let file = File::open(path).map_err(|e| e.to_string())?;
         let mut slots = self.0.lock().unwrap();
         if index == 0 {
-            slots[1] = None;
+            slots[1..].fill_with(|| None);
         }
         slots[index] = Some((
             file,
@@ -27,6 +27,12 @@ impl Media {
         ));
         Ok(())
     }
+    pub fn comparison(&self, files: [Option<File>; 3]) {
+        let mut slots = self.0.lock().unwrap();
+        for (slot, file) in slots[2..].iter_mut().zip(files) {
+            *slot = file.map(|f| (f, "video/mp4"));
+        }
+    }
     pub fn clear(&self) {
         *self.0.lock().unwrap() = Default::default();
     }
@@ -34,6 +40,9 @@ impl Media {
         let index = match r.uri().path() {
             "/before" => 0,
             "/after" => 1,
+            "/sample" => 2,
+            "/fast" => 3,
+            "/quality" => 4,
             _ => return None,
         };
         let mut slots = self.0.lock().ok()?;
