@@ -305,6 +305,8 @@ pub struct Queue {
     next: u32,
     #[serde(skip)]
     store: Option<Arc<store::Store>>,
+    #[serde(skip)]
+    instance: Option<Arc<File>>,
     recovered: bool,
     problem: Option<String>,
     unsaved: bool,
@@ -509,6 +511,15 @@ impl Queue {
                 .jobs
                 .iter()
                 .any(|j| j.review || matches!(j.state, Pending | Processing))
+    }
+
+    fn all_exported(&self) -> bool {
+        !self.has_active_or_pending()
+            && !self.jobs.is_empty()
+            && self
+                .jobs
+                .iter()
+                .all(|j| j.state == Completed && !j.output.is_empty())
     }
 
     fn next_job(&mut self) -> Option<Job> {
@@ -721,6 +732,8 @@ pub async fn queue_state(app: AppHandle, edit: Option<Edit>) -> Reply<Queue> {
                     .and_then(|dir| Queue::load(dir.join("batch"), &Library::new(&app)?));
                 let mut q = state.lock().unwrap();
                 match result {
+                    // Only the lifetime owner of queue.lock retires its shared
+                    // startup lock. Other instances can still run single jobs.
                     Ok(loaded) => *q = loaded,
                     Err(e) => q.problem = Some(e),
                 }
@@ -730,6 +743,9 @@ pub async fn queue_state(app: AppHandle, edit: Option<Edit>) -> Reply<Queue> {
         let reading = edit.is_none();
         let mut settled = vec![];
         if let Some(edit) = edit {
+            if matches!(edit, Edit::Cancel { .. } | Edit::Remove { .. }) {
+                crate::power::cancel(&app);
+            }
             let _job = app
                 .state::<crate::updater::MaintenanceGate>()
                 .begin_job(crate::updater::JobKind::Batch)?;
@@ -788,6 +804,7 @@ pub async fn thumbnail(app: AppHandle, id: u32) -> Reply<Response> {
 
 #[tauri::command]
 pub async fn destination(app: AppHandle, initial: Settings) -> Reply<Queue> {
+    crate::power::cancel(&app);
     super::task(app, move |app, _| {
         let dir = app.dialog().file().blocking_pick_folder();
         let state = app.state::<Shared>();
@@ -815,7 +832,8 @@ pub async fn destination(app: AppHandle, initial: Settings) -> Reply<Queue> {
 }
 
 #[tauri::command]
-pub async fn run_queue(app: AppHandle) -> Reply<Queue> {
+pub async fn run_queue(app: AppHandle, sleep_after: Option<bool>) -> Reply<Queue> {
+    let sleep = crate::power::begin(&app, sleep_after);
     tauri::async_runtime::spawn_blocking(move || {
         let _job = app
             .state::<crate::updater::MaintenanceGate>()
@@ -856,7 +874,13 @@ pub async fn run_queue(app: AppHandle) -> Reply<Queue> {
         let mut q = state.lock().unwrap();
         q.running = false;
         result?;
-        Ok(q.snapshot())
+        let snapshot = q.snapshot();
+        drop(q);
+        drop(_job);
+        if snapshot.all_exported() {
+            sleep.complete(&app);
+        }
+        Ok(snapshot)
     })
     .await
     .map_err(|e| e.to_string())?

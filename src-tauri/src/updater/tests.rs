@@ -1140,6 +1140,25 @@ fn fresh_installs_check_at_launch_and_upgrades_preserve_opt_out() {
 }
 
 #[test]
+fn sleep_rejects_active_updater_or_pending_restart() {
+    let manager = UpdaterManager::default();
+    for phase in [
+        UpdatePhase::Checking,
+        UpdatePhase::Downloading,
+        UpdatePhase::Installing,
+        UpdatePhase::RestartRequired,
+    ] {
+        manager.state.lock().unwrap().phase = phase;
+        assert!(manager.sleep_guard().is_none());
+    }
+    manager.state.lock().unwrap().phase = UpdatePhase::Idle;
+    let guard = manager.sleep_guard().unwrap();
+    assert!(manager.begin_operation().is_err());
+    drop(guard);
+    assert!(manager.begin_operation().is_ok());
+}
+
+#[test]
 fn active_jobs_and_export_block_update_install() {
     let gate = MaintenanceGate::default();
 

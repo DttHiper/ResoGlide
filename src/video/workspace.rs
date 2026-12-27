@@ -622,6 +622,9 @@ impl DiskSpaceEstimate {
         let factor = match mode {
             None => return self,
             Some(FrameRateEnhancement::Double | FrameRateEnhancement::RifeDouble) => 2.0,
+            Some(FrameRateEnhancement::RifeSlow { factor, rate }) => {
+                rate.as_f64() / source.as_f64() * f64::from(factor)
+            }
             Some(FrameRateEnhancement::Target(rate) | FrameRateEnhancement::RifeTarget(rate)) => {
                 rate.as_f64() / source.as_f64()
             }
@@ -902,6 +905,21 @@ mod tests {
         );
         let target = FrameRateEnhancement::RifeTarget(Rational::new(120, 1).unwrap());
         let high = base.with_interpolation(fps, Some(target));
+        let slow = base.with_interpolation(
+            fps,
+            Some(FrameRateEnhancement::RifeSlow {
+                factor: 8,
+                rate: fps,
+            }),
+        );
+        assert_eq!(
+            slow.estimated_checkpoint_bytes,
+            base.estimated_checkpoint_bytes
+        );
+        assert_eq!(
+            slow.estimated_final_output_bytes,
+            base.estimated_final_output_bytes * 8
+        );
         assert_eq!(
             base.estimated_checkpoint_bytes,
             high.estimated_checkpoint_bytes

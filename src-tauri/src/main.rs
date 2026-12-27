@@ -8,6 +8,7 @@ mod library;
 mod media;
 mod migration;
 mod payload;
+mod power;
 mod queue;
 mod setup;
 mod updater;
@@ -96,6 +97,7 @@ async fn open_image(
     initial: queue::Settings,
     video_options: Option<video::serial::Options>,
 ) -> Reply<Option<Opened>> {
+    power::cancel(&app);
     task(app, move |app, ws| {
         resoglide_core::reset();
         let paths = if let Some(id) = drop_id {
@@ -340,18 +342,23 @@ fn media_session(app: &AppHandle, video: bool) -> Reply<control::Session> {
 }
 
 #[tauri::command]
-fn control_media(id: u32, action: &str) -> bool {
+fn control_media(app: AppHandle, id: u32, action: &str) -> bool {
     let command = match action {
         "pause" => control::Command::Pause,
         "resume" => control::Command::Resume,
         "save" => control::Command::Save,
         _ => return false,
     };
-    control::request(id, command)
+    let accepted = control::request(id, command);
+    if accepted && action == "save" {
+        power::cancel(&app);
+    }
+    accepted
 }
 
 #[tauri::command]
-fn cancel() {
+fn cancel(app: AppHandle) {
+    power::cancel(&app);
     resoglide_core::cancel()
 }
 
@@ -362,7 +369,9 @@ async fn export_image(
     compact: bool,
     quality: u8,
     compression: u8,
+    sleep_after: Option<bool>,
 ) -> Reply<Option<String>> {
+    let sleep = power::begin(&app, sleep_after);
     task(app, move |app, ws| {
         let _job = app
             .state::<updater::MaintenanceGate>()
@@ -427,6 +436,8 @@ async fn export_image(
             );
         }
         result?;
+        drop(_job);
+        sleep.complete(app);
         Ok(Some(path.display().to_string()))
     })
     .await
@@ -453,12 +464,13 @@ fn native_theme(app: AppHandle, window: tauri::WebviewWindow, theme: u8) -> Repl
 }
 
 fn main() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Mutex::new(Workspace::default()))
         .manage(DropPath::default())
         .manage(media::Media::default())
+        .manage(video::live::LatestFrame::default())
         .manage(updater::MaintenanceGate::default())
         .manage(updater::UpdaterManager::default())
         .setup(|app| {
@@ -482,10 +494,11 @@ fn main() {
         })
         .manage(Mutex::new(queue::Queue::unopened()))
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event
-                && video::preview::cancel_on_close()
-            {
-                api.prevent_close();
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                power::cancel(window.app_handle());
+                if video::preview::cancel_on_close() {
+                    api.prevent_close();
+                }
             }
             if let WindowEvent::DragDrop(event) = event {
                 match event {
@@ -504,10 +517,14 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            power::cancel_sleep,
+            power::finish_sleep,
             video::process_video,
             video::video_jobs,
             video::open_checkpoint,
             video::video_budget,
+            video::live::live_frame,
+            video::estimate::estimate_video,
             video::preview::preview_video,
             video::preview::close_preview,
             video::video_destination,
@@ -547,6 +564,14 @@ fn main() {
             cancel,
             export_image
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("Could not start ResoGlide");
+    // Register before the webview can start a single-file job.
+    if let Ok(data) = app.path().app_local_data_dir() {
+        app.state::<Mutex<queue::Queue>>()
+            .lock()
+            .unwrap()
+            .register_instance(&data.join("batch"));
+    }
+    app.run(|_, _| {});
 }

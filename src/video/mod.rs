@@ -9,12 +9,15 @@
 mod acceleration;
 pub mod audio;
 pub mod checkpoint;
+mod edit;
+pub use edit::VideoEdit;
 pub mod enhance;
 mod interpolate;
 pub use interpolate::FrameRateEnhancement;
 pub const MAX_INTERPOLATION_FPS: u64 = 120;
 pub const MAX_VIDEO_SECONDS: u64 = 7200;
 pub mod nut;
+mod preview;
 pub mod probe;
 pub mod process;
 pub mod recovery;
@@ -28,7 +31,7 @@ pub mod workspace;
 
 pub use audio::{
     AudioAction, AudioCodecPolicy, AudioDisposition, AudioMuxPlan, AudioStreamPlan,
-    is_audio_codec_copy_compatible, is_lossless_audio_codec, plan_audio_mux,
+    is_audio_codec_copy_compatible, is_lossless_audio_codec, plan_audio_mux, plan_edited_audio_mux,
 };
 pub use checkpoint::{
     AudioConfig, AudioStreamFingerprint, CheckpointCodec, CleanupPolicy, CompletedSegment,
@@ -46,7 +49,7 @@ pub use recovery::{
     CheckpointedPipelineSummary, RecoveryEligibility, RecoveryOptions, RecoveryReport,
     ResumableEnhanceSummary, enhance_video_resumable, enhance_video_resumable_inspecting,
     inspect_job_recovery, measure_duration, planned_frames, resume_video_job,
-    run_checkpointed_pipeline, segment_length, video_timing,
+    run_checkpointed_pipeline, run_checkpointed_pipeline_inspecting, segment_length, video_timing,
 };
 pub use segment::{SegmentReader, SegmentWriter, select_checkpoint_codec};
 pub use workspace::{

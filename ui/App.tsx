@@ -1,3 +1,7 @@
+import { Profiles } from "./Profiles";
+import { profilePlan, type Profile } from "./profileStore";
+import { SleepDialog, SleepOption } from "./Sleep";
+import { LiveFrame } from "./LiveFrame";
 import { Setup } from "./Setup";
 import { firstLaunch, complete } from "./setupState";
 import { GpuChoice } from "./GpuRuntime";
@@ -12,11 +16,19 @@ import {
 import { VideoOptions } from "./Video";
 import {
 	initialVideo,
+	type Timeline,
+	editIssue,
+	edited,
+	sampleStart,
+	estimateLabel,
 	frameProgress,
 	type Codecs,
 	type Clip,
 	type Job,
-	compatible,
+	needsRife,
+	validVideoOutput,
+	validRate,
+	type Plan,
 	videoModelsReady,
 	videoModes,
 	type VideoModel,
@@ -43,6 +55,7 @@ import {
 	processorLabel,
 	type HardwareStatus,
 	type Processor,
+	type Settings,
 	type Queue,
 } from "./queue";
 import { Models, type Model } from "./Models";
@@ -95,6 +108,7 @@ type Phase =
 	| "idle"
 	| "opening"
 	| "processing"
+	| "measuring"
 	| "saving"
 	| "cancelling"
 	| "preview";
@@ -141,6 +155,11 @@ export default function App() {
 	const [videos, setVideos] = useState<VideoEntry[]>([]);
 	const [serial, setSerial] = useState(false);
 	const [plan, setPlan] = useState(initialVideo);
+	const [estimate, setEstimate] = useState<{
+		seconds: number;
+		sampleFrames: number;
+		provider: string;
+	}>();
 	const position = useRef(0);
 	const [sample, setSample] = useState<{
 		start: number;
@@ -153,11 +172,13 @@ export default function App() {
 			void invoke("close_preview").catch((e) => setError(String(e)));
 		}
 	}
-	const [result, setResult] = useState<{
-		w: number;
-		h: number;
-		codecs: Codecs;
-	}>();
+	const [result, setResult] = useState<
+		Timeline & {
+			w: number;
+			h: number;
+			codecs: Codecs;
+		}
+	>();
 	const [tile, setTile] = useState<ReturnType<typeof frameProgress>>();
 	const [step, setStep] = useState("Inspecting");
 	const [elapsed, setElapsed] = useState(0);
@@ -240,6 +261,20 @@ export default function App() {
 	const jobCount = new Set([...jobs, ...videos].map((job) => job.id)).size;
 	const showJobs = jobCount > 0 && jobView;
 	const firstOption = useRef<HTMLButtonElement>(null);
+	const scope = batch ? "batch" : showJobs ? "queue" : before;
+	const [sleepScope, setSleepScope] = useState<string>();
+	const [sleepDialogOpen, setSleepDialogOpen] = useState(false);
+	const sleepAfter = scope === sleepScope;
+	function setSleepAfter(enabled: boolean) {
+		setSleepScope(enabled ? scope : undefined);
+	}
+	useEffect(() => {
+		if (scope !== sleepScope) setSleepScope(undefined);
+	}, [scope, sleepScope]);
+	function consumeSleep() {
+		setSleepAfter(false);
+		return sleepAfter;
+	}
 	function showQueue() {
 		setJobView(true);
 		setPanel(true);
@@ -275,6 +310,7 @@ export default function App() {
 	useEffect(() => () => URL.revokeObjectURL(before), [before]);
 	useEffect(() => () => URL.revokeObjectURL(after), [after]);
 	function clear() {
+		setEstimate(undefined);
 		closeSample();
 		setDeferred(false);
 		setAfter("");
@@ -495,14 +531,13 @@ export default function App() {
 	const targetH = video && !plan.spatial ? info.h : height;
 	const validPlan =
 		video &&
-		compatible(video, plan, format, targetW, targetH) &&
-		(!plan.spatial ||
-			(valid &&
-				Math.max(info.w, info.h) * scale <= 7680 &&
-				(axes.width == null ||
-					axes.height == null ||
-					Math.round((width * info.h) / info.w) === height ||
-					Math.round((height * info.w) / info.h) === width)));
+		validVideoOutput(
+			{ w: info.w, h: info.h, video },
+			plan,
+			format,
+			scale,
+			axes,
+		);
 	const [budgetRevision, recheck] = useState(0);
 	const budget = useBudget(
 		validPlan ? before : "",
@@ -542,7 +577,7 @@ export default function App() {
 	}, [video, serial, phase, paused]);
 	function videoSettings() {
 		return {
-			...axes,
+			...(video && !plan.spatial ? nativeSize : axes),
 			...encodingOptions,
 			scale,
 			auto: processor !== "cpu",
@@ -550,8 +585,93 @@ export default function App() {
 			format,
 			compact,
 			denoise: 0,
-			model: plan.spatial ? videoModel : "rife",
+			model: plan.spatial
+				? videoModel
+				: needsRife(plan)
+					? "rife"
+					: "deterministic",
 		};
+	}
+	function applyProfile(profile: Profile) {
+		const s = profile.settings;
+		const next = profile.plan && profilePlan(profile.plan, plan);
+		const model = models.find((m) => m.id === s.model);
+		const dimensions = output(
+			info?.w ?? 0,
+			info?.h ?? 0,
+			s.scale,
+			s,
+			info?.delays.length,
+		);
+		if (
+			!info ||
+			!model ||
+			(model.status !== "ready" && (!next || next.spatial)) ||
+			(next && !videoModelsReady(next, model.status === "ready", rifeReady))
+		) {
+			setError("profile_model:");
+			setDetails(true);
+			return;
+		}
+		if (
+			(video &&
+				(!next ||
+					!validVideoOutput(
+						{ w: info.w, h: info.h, video },
+						next,
+						s.format,
+						s.scale,
+						s,
+						true,
+					))) ||
+			(!video && !dimensions.valid) ||
+			(info.alpha && ["jpg", "bmp"].includes(s.format)) ||
+			(s.format === "webp" && info.plays > 65535)
+		) {
+			setError("profile_format:");
+			setDetails(true);
+			return;
+		}
+		void perform("opening", async () => {
+			if (video && next) {
+				setVideoModel(s.model as VideoModel);
+				setPlan(next);
+			} else if (current?.id !== s.model) {
+				syncModels(
+					await invoke<Model[]>("manage_model", {
+						id: s.model,
+						action: "select",
+					}),
+				);
+			}
+			clear();
+			setScale(s.scale);
+			setProcessor(s.processor ?? "auto");
+			setAxes({ width: s.width, height: s.height });
+			setFormat(s.format);
+			if (!video) {
+				setDenoise(s.denoise);
+				setCompact(s.compact);
+				setEncodingOptions({ compression: s.compression, quality: s.quality });
+			}
+		});
+	}
+	function measureVideo() {
+		void perform("measuring", async () => {
+			setEstimate(undefined);
+			setProgress([0, 0, ""]);
+			setStep("Inspecting");
+			try {
+				const measured = await invoke<{
+					seconds: number;
+					sampleFrames: number;
+					provider: string;
+				}>("estimate_video", { settings: videoSettings(), plan });
+				setEstimate(measured);
+			} finally {
+				setProgress([0, 0, ""]);
+			}
+		});
 	}
 	function saveSubtitle(index: number, queued?: string) {
 		void perform("saving", async () => {
@@ -570,6 +690,7 @@ export default function App() {
 		void perform(run ? "processing" : "opening", async () => {
 			if (run) {
 				setSerial(true);
+				setPanel(false);
 				setJobView(true);
 				setDetails(false);
 				setStep("Inspecting");
@@ -578,10 +699,12 @@ export default function App() {
 			}
 			try {
 				const rows = await invoke<VideoEntry[]>("video_queue", {
+					sleepAfter: run && consumeSleep(),
 					action,
 					id,
-					settings: videoSettings(),
-					plan,
+					...(action === "add" || action === "more"
+						? { settings: videoSettings(), plan }
+						: {}),
 				});
 				setVideos(rows);
 				if (!run && rows.length > videos.length) showQueue();
@@ -609,18 +732,34 @@ export default function App() {
 			setElapsed(0);
 			setStep("Inspecting");
 			try {
+				let options: { settings: Settings; plan: Plan } = {
+					settings: videoSettings(),
+					plan,
+				};
 				if (resume) {
-					const next = await invoke<Info | null>("open_checkpoint", {
+					const next = await invoke<{
+						info: Info;
+						plan: Plan;
+						settings: Settings;
+					} | null>("open_checkpoint", {
 						id: resume,
 						relink,
 					});
 					if (!next) return;
-					setInfo(next);
+					const { info, settings, plan } = next;
+					options = { settings, plan };
+					setInfo(info);
 					position.current = 0;
 					setBefore(`${convertFileSrc("before", "clip")}?${Date.now()}`);
-					setAxes(nativeSize);
-					setPlan(initialVideo);
-					setFormat(next.video?.formats[0]?.ext ?? "");
+					setAxes({ width: settings.width, height: settings.height });
+					setPlan(plan);
+					setFormat(settings.format);
+					if (plan.spatial) {
+						setVideoModel(settings.model as VideoModel);
+						setVideoScale(settings.scale);
+					}
+					if (plan.spatial || needsRife(plan))
+						setProcessor(settings.processor ?? "auto");
 					if (relink) {
 						showQueue();
 						return;
@@ -637,8 +776,9 @@ export default function App() {
 					| { checkpoint: true }
 					| null
 				>("process_video", {
-					settings: videoSettings(),
-					plan: { ...plan, resume },
+					sleepAfter: consumeSleep(),
+					settings: options.settings,
+					plan: { ...options.plan, resume },
 				});
 				if (out && "checkpoint" in out) {
 					setDeferred(true);
@@ -649,7 +789,11 @@ export default function App() {
 					setSaved(out.path);
 					setResult(out);
 					setAfter(`${convertFileSrc("after", "clip")}?${Date.now()}`);
-					setProgress([0, 0, out.provider]);
+					setProgress([
+						0,
+						0,
+						out.provider === "deterministic" ? "" : out.provider,
+					]);
 				}
 			} finally {
 				recheck((n) => n + 1);
@@ -686,6 +830,7 @@ export default function App() {
 			setSaved("");
 			setProgress(([, , p]) => [0, 0, p]);
 			const path = await invoke<string | null>("export_image", {
+				sleepAfter: consumeSleep(),
 				...encodingOptions,
 				format,
 				compact,
@@ -700,15 +845,14 @@ export default function App() {
 		models.some((m) => m.id === mode.id && m.status === "ready"),
 	);
 	function compareVideo() {
-		const start = Math.min(
-			position.current,
-			Math.max(0, (video?.duration ?? Infinity) - 2),
-		);
+		if (!video) return;
+		const start = sampleStart(position.current, video, plan);
 		const ids = availableVideo.map((m) => m.id);
 		void perform("preview", async () => {
 			clear();
 			setPanel(false);
 			const providers = await invoke<string[]>("preview_video", {
+				end: plan.endMs == null ? null : plan.endMs / 1000,
 				start,
 				models: ids,
 				settings: videoSettings(),
@@ -747,6 +891,7 @@ export default function App() {
 				: total
 					? t("Enhancing", "İyileştiriliyor")
 					: t("Preparing model and image", "Model ve görsel hazırlanıyor"),
+		measuring: t("Measuring processing time", "İşlem süresi ölçülüyor"),
 		preview: t("Preparing preview", "Önizleme hazırlanıyor"),
 		saving: t("Exporting", "Dışa aktarılıyor"),
 		cancelling: t("Cancelling", "İptal ediliyor"),
@@ -771,6 +916,11 @@ export default function App() {
 		}
 		if (!video.formats.length)
 			return t("No compatible output format", "Uygun çıktı biçimi yok");
+		if (editIssue(video, plan))
+			return t(
+				"Check the time range and speed",
+				"Zaman aralığını ve hızı kontrol et",
+			);
 		if (!validPlan)
 			return t(
 				"Check output size and FPS",
@@ -791,6 +941,7 @@ export default function App() {
 	const action =
 		phase === "processing" ||
 		phase === "opening" ||
+		phase === "measuring" ||
 		(phase === "preview" && !!video) ||
 		phase === "saving" ||
 		phase === "cancelling" ? (
@@ -959,12 +1110,20 @@ export default function App() {
 					setup={openSetup}
 					gpu={gpu}
 					tr={tr}
-					busy={busy || managing || history || !!setup || queue.running}
+					busy={
+						busy ||
+						managing ||
+						history ||
+						!!setup ||
+						queue.running ||
+						sleepDialogOpen
+					}
 					queued={
 						blocksUpdate(queue) || videos.some((row) => row.status !== "done")
 					}
 				/>
 			</header>
+			<SleepDialog t={t} onOpen={setSleepDialogOpen} />
 			{history && (
 				<History
 					tr={tr}
@@ -981,6 +1140,9 @@ export default function App() {
 			)}
 			{batch ? (
 				<Batch
+					sleepAfter={sleepAfter}
+					changeSleep={setSleepAfter}
+					consumeSleep={consumeSleep}
 					q={queue}
 					controls={controls}
 					status={status}
@@ -1001,6 +1163,20 @@ export default function App() {
 			) : (
 				<>
 					<section className={`canvas ${hover ? "hover" : ""}`}>
+						{phase === "processing" && (video || serial) && control && (
+							<LiveFrame
+								key={control.id}
+								t={t}
+								name={
+									serial
+										? videos
+												.find((row) => row.status === "running")
+												?.source.split(/[\\/]/)
+												.pop()
+										: info?.name
+								}
+							/>
+						)}
 						{info ? (
 							<>
 								<div className="file">
@@ -1019,7 +1195,9 @@ export default function App() {
 								</div>
 								<Viewer
 									key={before + after + (sample?.key ?? "")}
-									position={sample ? undefined : position}
+									position={position}
+									sampleOffset={sample?.start}
+									timeline={result}
 									sampleLabel={
 										sample
 											? sample.ids[0] === "animevideov3"
@@ -1132,8 +1310,23 @@ export default function App() {
 							/>
 						</fieldset>
 						<fieldset hidden={showJobs} key={before} disabled={busy}>
+							{info && (
+								<Profiles
+									kind={video ? "video" : animated ? "animation" : "still"}
+									t={t}
+									canSave={video ? !!validPlan : valid && !!current}
+									settings={{
+										...videoSettings(),
+										model: video ? videoModel : (current?.id ?? "anime"),
+										denoise: video ? 0 : denoise,
+									}}
+									plan={video ? plan : undefined}
+									apply={applyProfile}
+								/>
+							)}
 							{video && (
 								<VideoOptions
+									position={position}
 									format={format}
 									saveSubtitle={saveSubtitle}
 									v={video}
@@ -1154,7 +1347,12 @@ export default function App() {
 											<button
 												type="button"
 												className="preview-button"
-												disabled={!availableVideo.length || !valid || !!sample}
+												disabled={
+													!availableVideo.length ||
+													!valid ||
+													!!sample ||
+													!!editIssue(video, plan)
+												}
 												onClick={compareVideo}
 											>
 												<Columns2 />
@@ -1271,6 +1469,10 @@ export default function App() {
 													)
 												: t("Native 4× model", "Doğal 4× model")}
 									</small>
+								</>
+							)}
+							{(!video || plan.spatial || needsRife(plan)) && (
+								<>
 									<label>
 										{video
 											? t("AI processor", "Yapay zekâ işlemcisi")
@@ -1316,6 +1518,10 @@ export default function App() {
 														)}
 											</small>
 										)}
+								</>
+							)}
+							{(!video || plan.spatial) && (
+								<>
 									{!video && (
 										<Advanced
 											t={t}
@@ -1392,6 +1598,7 @@ export default function App() {
 										<label>
 											{t("Audio", "Ses")}
 											<select
+												disabled={edited(plan)}
 												value={plan.copy ? "copy" : "auto"}
 												onChange={(e) => {
 													setPlan({ ...plan, copy: e.target.value === "copy" });
@@ -1399,16 +1606,62 @@ export default function App() {
 												}}
 											>
 												<option value="auto">
-													{t("Copy or convert", "Kopyala veya dönüştür")}
+													{edited(plan)
+														? t("Retimed audio", "Zamanlamaya göre dönüştür")
+														: t("Copy or convert", "Kopyala veya dönüştür")}
 												</option>
-												{video.formats.find((f) => f.ext === format)?.copy && (
-													<option value="copy">
-														{t("Copy only", "Yalnızca kopyala")}
-													</option>
-												)}
+												{!edited(plan) &&
+													video.formats.find((f) => f.ext === format)?.copy && (
+														<option value="copy">
+															{t("Copy only", "Yalnızca kopyala")}
+														</option>
+													)}
 											</select>
 										</label>
 									)}
+									<div className="measurement">
+										<button
+											type="button"
+											className="preview-button"
+											disabled={!validPlan || !installed || !!sample}
+											onClick={measureVideo}
+										>
+											<Clock />
+											{estimate
+												? t("Measure again", "Yeniden ölç")
+												: t(
+														"Estimate processing time",
+														"İşlem süresini tahmin et",
+													)}
+										</button>
+										<div role="status">
+											{estimate ? (
+												<>
+													<b>≈ {estimateLabel(estimate.seconds, tr)}</b>
+													<small>
+														{estimate.sampleFrames}{" "}
+														{t("sample frames", "örnek kare")} ·{" "}
+														{estimate.provider === "deterministic"
+															? t("Video encoding", "Video kodlama")
+															: providerName(estimate.provider, tr)}
+													</small>
+													<small>
+														{t(
+															"Time can vary with scene motion.",
+															"Süre sahnedeki harekete göre değişebilir.",
+														)}
+													</small>
+												</>
+											) : (
+												<small>
+													{t(
+														"Tests these settings near the middle of the selection.",
+														"Bu ayarları seçimin ortasından kısa bir örnekle dener.",
+													)}
+												</small>
+											)}
+										</div>
+									</div>
 									<div className="queue-add">
 										<button
 											type="button"
@@ -1445,19 +1698,21 @@ export default function App() {
 											}
 										/>
 									)}
-									{!validPlan && (
-										<small role="alert">
-											{!video.formats.length
-												? t(
-														"FFmpeg lacks a compatible encoder, audio or checkpoint codec.",
-														"FFmpeg uyumlu kodlayıcı, ses veya kontrol noktası desteği sunmuyor.",
-													)
-												: t(
-														"Keep the aspect ratio. Use even dimensions and up to 7680 px per side including scaling. Target FPS must exceed source, up to 120.",
-														"Oranı koru ve çift boyutlar seç. Ölçekleme dahil her kenar en fazla 7680 piksel olmalı. Hedef FPS kaynaktan yüksek ve en fazla 120 olmalı.",
-													)}
-										</small>
-									)}
+									{!validPlan &&
+										validRate(video, plan) &&
+										!editIssue(video, plan) && (
+											<small role="alert">
+												{!video.formats.length
+													? t(
+															"FFmpeg lacks a compatible encoder, audio or checkpoint codec.",
+															"FFmpeg uyumlu kodlayıcı, ses veya kontrol noktası desteği sunmuyor.",
+														)
+													: t(
+															"Keep the aspect ratio. Use even dimensions and up to 7680 px per side including scaling.",
+															"Oranı koru ve çift boyutlar seç. Ölçekleme dahil her kenar en fazla 7680 piksel olmalı.",
+														)}
+											</small>
+										)}
 								</>
 							) : (
 								<>
@@ -1573,6 +1828,16 @@ export default function App() {
 									)}
 							</small>
 						</fieldset>
+						{(showJobs
+							? videos.some((r) => r.status !== "done") || jobs.length > 0
+							: video || after) && (
+							<SleepOption
+								value={sleepAfter}
+								change={setSleepAfter}
+								disabled={busy}
+								t={t}
+							/>
+						)}
 						<div className="bottom">
 							{blockedReason && <small role="status">{blockedReason}</small>}
 							{action}
@@ -1595,8 +1860,14 @@ export default function App() {
 								t("Saved videos", "Kayıtlı videolar")
 							) : (
 								<>
-									{video && !plan.spatial ? "FPS" : `${scale}×`} ·{" "}
-									{format.toUpperCase()}
+									{video && !plan.spatial
+										? (plan.slow ?? 1) > 1
+											? `1/${plan.slow}×`
+											: plan.target != null
+												? "FPS"
+												: "1×"
+										: `${scale}×`}{" "}
+									· {format.toUpperCase()}
 								</>
 							)}
 						</button>

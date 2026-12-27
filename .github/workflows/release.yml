@@ -9,7 +9,7 @@ on:
       tag:
         description: Existing release tag (select the same tag as the workflow ref)
         required: true
-        default: v1.5.0
+        default: v1.6.0
 
 permissions:
   contents: read
@@ -115,27 +115,27 @@ jobs:
           echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
 
           cat > release-notes.md <<'EOF'
-          ## Video queue and previews
+          ## Video trimming and slow motion
 
-          - Open **Jobs** to resume saved videos. Use **Locate source** if you moved a file. ResoGlide checks it before continuing and warns you if an update would affect a required model.
-          - Compare two seconds of the same scene in **Fast** and **Quality** modes with both models installed.
-          - Check the estimated frame count, file size and disk space before exporting. Frame interpolation supports up to 864,000 output frames within the 2-hour and 120 FPS limits. The input limit remains 500,000 frames.
-          - Keep compatible subtitles in the video or save supported excluded tracks separately.
-          - Queue videos with individual settings. The queue survives restarts and checks free space before each job.
-          - Switch between settings and jobs, clear history filters and keep your language preference across restarts.
+          - Set the start and end with **Use playhead** or enter timecodes. Choose **Trim only** to export the selection without an AI model.
+          - Create **2×, 4× or 8× slow motion** with RIFE. Audio and compatible embedded subtitles follow the new timing.
+          - Choose **Estimate processing time** to measure a short sample on your device before exporting.
+          - Watch the latest processed frame in **Live preview**, even when working through a video queue.
+          - Save up to 50 settings profiles in **My profiles** for images, animations, videos and batches.
+          - Let your computer sleep after a successful export or queue. Choose **Keep awake** during the 30-second countdown to cancel.
 
-          **Before updating** from an older release, finish saved RealBasicVSR jobs in the version that created them.
+          **Before updating**, finish any saved RealBasicVSR jobs in the version that created them.
 
-          ## Video kuyruğu ve önizleme
+          ## Video kırpma ve ağır çekim
 
-          - Kayıtlı videoları **İşler** bölümünden sürdürebilirsiniz. Dosyayı taşıdıysanız **Kaynağı bul** ile yeniden seçin. ResoGlide devam etmeden önce dosyayı doğrular. Bir güncelleme gerekli modeli etkileyecekse sizi uyarır.
-          - İki model de kuruluysa aynı sahnenin iki saniyesini **Hızlı** ve **Kaliteli** modlarda karşılaştırabilirsiniz.
-          - Kaydetmeden önce tahmini kare sayısını, dosya boyutunu ve gereken disk alanını görebilirsiniz. Ara kare üretiminde 2 saat ve 120 FPS sınırları içinde 864.000 çıktı karesine ulaşabilirsiniz. Girdi sınırı 500.000 karedir.
-          - Uyumlu altyazıları videoda tutabilir, dışarıda kalan desteklenen kanalları ayrı kaydedebilirsiniz.
-          - Videoları kendi ayarlarıyla sıraya ekleyebilirsiniz. Kuyruk yeniden açılışta korunur ve her işten önce boş alanı kontrol eder.
-          - Ayarlar ve işler arasında geçiş yapabilir, geçmiş filtrelerini temizleyebilirsiniz. Dil tercihiniz uygulamayı kapattığınızda korunur.
+          - Başlangıç ve bitiş için **Konumu al** düğmesini kullanın veya zaman kodu girin. **Yalnızca kırp** ile seçtiğiniz bölümü yapay zekâ modeli olmadan kaydedin.
+          - RIFE ile **2×, 4× veya 8× ağır çekim** oluşturun. Ses ve uyumlu gömülü altyazıların zamanlaması yeni hıza göre ayarlanır.
+          - Dışa aktarmadan önce **İşlem süresini tahmin et** ile cihazınızda kısa bir örnek işleyerek tahmini süreyi görün.
+          - Tek videoda veya kuyrukta son işlenen kareyi **Canlı önizleme** ile izleyin.
+          - **Profillerim** bölümünde görseller, animasyonlar, videolar ve toplu işlemler için toplam 50 ayar profili saklayın.
+          - Başarılı kayıt veya kuyruk sonrasında bilgisayarı uykuya alabilirsiniz. İptal etmek için 30 saniyelik geri sayım sırasında **Uyanık tut** düğmesine basın.
 
-          **Güncellemeden önce** eski RealBasicVSR işlerini kaydettiğiniz sürümde tamamlayın.
+          **Güncellemeden önce** varsa eski RealBasicVSR işlerini kaydettiğiniz sürümde tamamlayın.
 
           ## Downloads · İndirme
 
@@ -146,7 +146,7 @@ jobs:
           | Debian / Ubuntu x64 | `ResoGlide-Linux-x64.deb` |
           | Fedora / RHEL x64 | `ResoGlide-Linux-x64.rpm` |
 
-          [Installation and GPU setup](https://github.com/DttHiper/ResoGlide/blob/v1.5.0/README.md) · [Kurulum ve GPU ayarları](https://github.com/DttHiper/ResoGlide/blob/v1.5.0/README.tr.md)
+          [Installation and GPU setup](https://github.com/DttHiper/ResoGlide/blob/v1.6.0/README.md) · [Kurulum ve GPU ayarları](https://github.com/DttHiper/ResoGlide/blob/v1.6.0/README.tr.md)
 
           ### SHA-256
 

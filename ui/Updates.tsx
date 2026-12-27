@@ -1,4 +1,4 @@
-import { affectedJobs, type Job, videoModes } from "./videoPlan";
+import { affectedJobs, type Job, needsRife, videoModes } from "./videoPlan";
 import type { VideoEntry } from "./VideoJobs";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -220,7 +220,7 @@ export function Updates({
 		)
 		.map(({ id, source, settings, plan }) => {
 			const requires = plan.spatial ? [settings.model] : [];
-			if (plan.target !== null) requires.push("rife");
+			if (needsRife(plan)) requires.push("rife");
 			const model = requires
 				.map((id) => videoModes.find((m) => m.id === id)?.name ?? "RIFE")
 				.join(" + ");

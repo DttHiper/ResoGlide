@@ -44,7 +44,9 @@ pub(super) struct RifeSession {
 }
 
 fn align64(n: usize) -> usize {
-    n.div_ceil(64).max(1) * 64
+    // One 64-pixel block on either axis can yield non-finite flow on
+    // small moving clips. Preserve the original crop after interpolation.
+    n.div_ceil(64).max(2) * 64
 }
 
 fn rife_config(config: Config) -> Config {
@@ -438,14 +440,6 @@ impl RifeSession {
         out: &mut [u8],
     ) -> Result<(), VideoError> {
         check_cancelled()?;
-        if is_scene_cut_or_identical(&left.data, &right.data) {
-            out.copy_from_slice(if phase <= 0.5 {
-                &left.data
-            } else {
-                &right.data
-            });
-            return Ok(());
-        }
         let w = left.format.width as usize;
         let h = left.format.height as usize;
         if w != self.width || h != self.height {
@@ -504,6 +498,22 @@ impl RifeSession {
 mod tests {
     use super::*;
     use crate::video::{FrameFormat, FrameTimestamp, Rational};
+
+    #[test]
+    fn tiny_rife_inputs_have_two_blocks_on_both_axes() {
+        for (size, padded) in [
+            (1, 128),
+            (48, 128),
+            (64, 128),
+            (65, 128),
+            (128, 128),
+            (129, 192),
+            (1080, 1088),
+            (1920, 1920),
+        ] {
+            assert_eq!(align64(size), padded);
+        }
+    }
 
     #[test]
     fn rife_enhancement_key_roundtrip() {

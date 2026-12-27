@@ -31,6 +31,8 @@ use std::{
 pub const VIDEO_JOB_SCHEMA_VERSION: u32 = 1;
 /// Older readers must reject jobs that require a temporal assembly pass.
 pub(super) const MOTION_SCHEMA: u32 = 2;
+/// A decoder that ignores the trim could resume the wrong source frames.
+pub(super) const EDIT_SCHEMA: u32 = 3;
 
 const MAX_PROVIDER_TRANSITIONS: usize = 64;
 
@@ -221,6 +223,7 @@ pub struct OutputConfig {
     pub checkpoint_codec: CheckpointCodec,
     pub segment_max_frames: u64,
     pub interpolation: Option<super::FrameRateEnhancement>,
+    pub edit: super::VideoEdit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -322,7 +325,13 @@ impl VideoJobManifest {
     /// Validates all structural, security and timeline invariants of the
     /// manifest. Fails closed with `CorruptCheckpoint` on any violation.
     pub fn validate(&self, limits: &VideoLimits) -> Result<(), VideoError> {
-        let expected = if self.output.interpolation.is_some() {
+        self.output
+            .edit
+            .check_mode(self.output.interpolation)
+            .map_err(|e| VideoError::CorruptCheckpoint(e.to_string()))?;
+        let expected = if self.output.edit.is_active() {
+            EDIT_SCHEMA
+        } else if self.output.interpolation.is_some() {
             MOTION_SCHEMA
         } else {
             VIDEO_JOB_SCHEMA_VERSION
@@ -518,7 +527,10 @@ impl VideoJobManifest {
     pub fn from_json_value(value: &Value) -> Result<Self, VideoError> {
         let obj = req_obj(value, "root")?;
         let schema_version = req_u32(obj, "schema_version")?;
-        if !matches!(schema_version, VIDEO_JOB_SCHEMA_VERSION | MOTION_SCHEMA) {
+        if !matches!(
+            schema_version,
+            VIDEO_JOB_SCHEMA_VERSION | MOTION_SCHEMA | EDIT_SCHEMA
+        ) {
             return Err(VideoError::CorruptCheckpoint(format!(
                 "Unsupported video job manifest schema version {schema_version}"
             )));
@@ -1092,6 +1104,16 @@ fn output_to_json(o_cfg: &OutputConfig) -> Value {
         "segment_max_frames".into(),
         Value::from(o_cfg.segment_max_frames),
     );
+    if o_cfg.edit.is_active() {
+        m.insert(
+            "edit".into(),
+            serde_json::json!({
+                "start_ms": o_cfg.edit.start_ms,
+                "end_ms": o_cfg.edit.end_ms,
+                "slow": o_cfg.edit.slow,
+            }),
+        );
+    }
     if let Some(mode) = o_cfg.interpolation {
         m.insert("interpolation".into(), Value::from(mode.key()));
     }
@@ -1125,6 +1147,19 @@ fn output_from_json(v: &Value) -> Result<OutputConfig, VideoError> {
         transport: transport_from_str(&req_string(o, "transport")?)?,
         checkpoint_codec,
         segment_max_frames: req_u64(o, "segment_max_frames")?,
+        edit: if let Some(edit) = o.get("edit") {
+            let edit = req_obj(edit, "edit")?;
+            req_field(edit, "end_ms")?;
+            super::VideoEdit {
+                start_ms: req_u64(edit, "start_ms")?,
+                end_ms: opt_u64(edit, "end_ms")?,
+                slow: u8::try_from(req_u64(edit, "slow")?).map_err(|_| {
+                    VideoError::CorruptCheckpoint("Invalid slow motion factor".into())
+                })?,
+            }
+        } else {
+            super::VideoEdit::default()
+        },
         interpolation: o
             .get("interpolation")
             .map(|_| super::FrameRateEnhancement::parse(&req_string(o, "interpolation")?))
@@ -1557,6 +1592,7 @@ mod tests {
                 checkpoint_codec: CheckpointCodec::Ffv1Nut,
                 segment_max_frames: 60,
                 interpolation: None,
+                edit: Default::default(),
             },
             audio: AudioConfig {
                 policy: AudioCodecPolicy::PreserveOrTranscode,
@@ -1681,6 +1717,50 @@ mod tests {
         );
         assert_eq!(fs::read(moved).unwrap(), b"source");
         assert_eq!(fs::read(m.source.path).unwrap(), b"forged");
+    }
+
+    #[test]
+    fn edits_require_consistent_schema_and_playback_speed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let limits = VideoLimits::default();
+        let mut m = sample_manifest(tmp.path());
+        for (schema, mode) in [
+            (VIDEO_JOB_SCHEMA_VERSION, None),
+            (
+                MOTION_SCHEMA,
+                Some(super::super::FrameRateEnhancement::RifeDouble),
+            ),
+        ] {
+            m.schema_version = schema;
+            m.output.interpolation = mode;
+            let json = m.to_json_value();
+            assert!(json["output"].get("edit").is_none());
+            let loaded = VideoJobManifest::from_json_value(&json).unwrap();
+            loaded.validate(&limits).unwrap();
+            assert_eq!(loaded, m);
+        }
+        m.output.edit.start_ms = 250;
+        assert!(m.validate(&limits).is_err());
+        m.schema_version = EDIT_SCHEMA;
+        m.output.edit.slow = 4;
+        assert!(m.validate(&limits).is_err());
+        m.output.interpolation = Some(super::super::FrameRateEnhancement::RifeSlow {
+            factor: 4,
+            rate: m.timing.effective_frame_rate,
+        });
+        let json = m.to_json_value();
+        let loaded = VideoJobManifest::from_json_value(&json).unwrap();
+        loaded.validate(&limits).unwrap();
+        assert_eq!(loaded, m);
+        for bad in [0, 1, 2, 3, 257] {
+            let mut json = json.clone();
+            json["output"]["edit"]["slow"] = bad.into();
+            assert!(
+                VideoJobManifest::from_json_value(&json)
+                    .and_then(|m| m.validate(&limits))
+                    .is_err()
+            );
+        }
     }
 
     #[test]

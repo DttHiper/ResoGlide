@@ -18,7 +18,11 @@ pub fn cancel_on_close() -> bool {
     false
 }
 
-struct PreviewGuard<'a>(&'a AppHandle);
+pub(super) struct PreviewGuard<'a>(&'a AppHandle);
+pub(super) fn guard(app: &AppHandle) -> PreviewGuard<'_> {
+    ACTIVE.store(1, Ordering::SeqCst);
+    PreviewGuard(app)
+}
 impl Drop for PreviewGuard<'_> {
     fn drop(&mut self) {
         if ACTIVE.swap(0, Ordering::SeqCst) == 2 {
@@ -50,10 +54,15 @@ fn slice(
     source: &Path,
     index: usize,
     start: f64,
+    end: Option<f64>,
     dir: &Path,
 ) -> Reply<(PathBuf, PathBuf)> {
     if !start.is_finite() || !(0.0..=7200.0).contains(&start) {
         return Err("video_input:".into());
+    }
+    let seconds = (end.unwrap_or(7200.0) - start).min(2.0);
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return Err("video_range:".into());
     }
     let input = dir.join("sample.mkv");
     let original = dir.join("original.mp4");
@@ -81,7 +90,7 @@ fn slice(
             "-map",
             &format!("0:{index}"),
             "-t",
-            "2",
+            &format!("{seconds:.6}"),
             "-vf",
             "setpts=PTS-STARTPTS",
             "-fps_mode",
@@ -149,6 +158,7 @@ pub fn close_preview(app: AppHandle) {
 pub async fn preview_video(
     app: AppHandle,
     start: f64,
+    end: Option<f64>,
     models: Vec<String>,
     settings: Settings,
 ) -> Reply<Vec<String>> {
@@ -158,8 +168,7 @@ pub async fn preview_video(
             .begin_job(crate::updater::JobKind::Video)?;
         let clip = ws.video.as_ref().ok_or("video_job:")?;
         resoglide_core::reset();
-        ACTIVE.store(1, Ordering::SeqCst);
-        let _guard = PreviewGuard(app);
+        let _guard = guard(app);
         if models.is_empty() || models.len() > 2 || !matches!(settings.scale, 2 | 4) {
             return Err("model_selection:".into());
         }
@@ -179,6 +188,7 @@ pub async fn preview_video(
             &ws.source,
             clip.meta.primary_video.index,
             start,
+            end,
             dir.path(),
         )?;
         let opts = VideoEnhanceOptions {
@@ -258,7 +268,7 @@ fn aligned_preview_and_cancel_cleanup() {
             .success()
     );
     let sample = tempfile::tempdir_in(tmp.path()).unwrap();
-    let (input, original) = slice(&rt, &src, 0, 1.25, sample.path()).unwrap();
+    let (input, original) = slice(&rt, &src, 0, 1.25, None, sample.path()).unwrap();
     let limits = VideoLimits::default();
     let timeline = |p: &Path| {
         let v = inspect_video(&rt, p, &limits).unwrap().primary_video;
@@ -301,7 +311,7 @@ fn aligned_preview_and_cancel_cleanup() {
     }
     drop(sample);
     resoglide_core::cancel();
-    assert!(slice(&rt, &src, 0, 1.0, tmp.path()).is_err());
+    assert!(slice(&rt, &src, 0, 1.0, None, tmp.path()).is_err());
     resoglide_core::reset();
     assert_eq!(tmp.path().read_dir().unwrap().count(), 1);
 }

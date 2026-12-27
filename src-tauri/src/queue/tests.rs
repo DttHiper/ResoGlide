@@ -22,6 +22,32 @@ fn photo_models(dir: &Path) {
     }
 }
 #[test]
+fn sleep_requires_an_entire_successfully_exported_batch() {
+    let mut queue = Queue::default();
+    assert!(!queue.all_exported());
+    queue
+        .jobs
+        .push(Job::new(1, "in.png".into(), Settings::default()));
+    for state in [Pending, Processing, Failed, Cancelled, Completed] {
+        queue.jobs[0].state = state;
+        assert!(!queue.all_exported());
+    }
+    queue.jobs[0].output = "out.png".into();
+    assert!(queue.all_exported());
+    queue
+        .jobs
+        .push(Job::new(2, "other.png".into(), Settings::default()));
+    assert!(!queue.all_exported());
+    queue.jobs[1].state = Failed;
+    assert!(!queue.all_exported());
+    queue.jobs[1].state = Cancelled;
+    assert!(!queue.all_exported());
+    queue.jobs.pop();
+    queue.unsaved = true;
+    assert!(!queue.all_exported());
+}
+
+#[test]
 fn batch_rejects_video_models() {
     for id in ["animevideov3", "general-x4v3", "rife"] {
         assert!(settings(id, 2).batch_spec().is_err());
@@ -678,4 +704,63 @@ fn pause_batch_survives_skipping_a_file_and_wakes_on_cancel_all() {
             .all(|j| j.state == Cancelled)
     );
     resoglide_core::reset();
+}
+
+#[test]
+fn sleep_waits_for_a_second_instance_even_if_its_queue_is_locked() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+
+    const CHILD: &str = "RESOGLIDE_SLEEP_LOCK_TEST";
+    if let Some(path) = env::var_os(CHILD) {
+        let dir = PathBuf::from(path);
+        assert!(dir.starts_with(env::temp_dir()) && dir.join("queue.lock").is_file());
+        let mut second = Queue::unopened();
+        second.register_instance(&dir);
+        let error = Queue::load(dir.clone(), &fixture(&dir)).err().unwrap();
+        assert_eq!(error, "queue_locked:");
+        second.problem = Some(error);
+        assert!(second.sleep_lock().is_none());
+        println!("instance ready");
+        std::io::stdout().flush().unwrap();
+        let _ = std::io::stdin().read_line(&mut String::new());
+        // Skip destructors to simulate an abrupt exit.
+        std::process::exit(71);
+    }
+
+    let _guard = serial_test();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut primary = Queue::unopened();
+    primary.register_instance(dir);
+    assert!(primary.sleep_lock().is_none());
+    primary = Queue::load(dir.to_path_buf(), &fixture(dir)).unwrap();
+    let lease = primary.sleep_lock().unwrap();
+    assert!(
+        File::open(dir.join("instances.lock"))
+            .unwrap()
+            .try_lock_shared()
+            .is_err()
+    );
+    drop(lease);
+
+    let mut child = Command::new(env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "queue::tests::sleep_waits_for_a_second_instance_even_if_its_queue_is_locked",
+            "--nocapture",
+        ])
+        .env(CHILD, dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let ready = BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .any(|line| line.unwrap().contains("instance ready"));
+    let blocked = primary.sleep_lock().is_none();
+    drop(child.stdin.take());
+    assert_eq!(child.wait().unwrap().code(), Some(71));
+    assert!(ready && blocked);
+    assert!(primary.sleep_lock().is_some());
 }

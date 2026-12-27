@@ -3,8 +3,8 @@
   "publicDistribution": true,
   "commercialDistribution": false,
   "reviewedInputs": {
-    "Cargo.lock": "b0e55c0d9ef3f1c5b7dfc1327a47eb1b32c76f96c63f1252523e72041b361c22",
-    "package-lock.json": "204b8e3e391525e72b4e579fb027c280f1595fb2f0bfd1b2b544cac583bfc4f1",
+    "Cargo.lock": "efe32851784ab67fb53da9dc1d269565c12a2257a5c0b0ab8e64acea436708ff",
+    "package-lock.json": "4fbcabdfae27d9cc59f37360e4f656b4da760c49e93213d11c797d76e2a8e347",
     "src-tauri/payload.json": "d2af84a3c046d9b5050e8c6fbef7baa02a1637e5b21de70d37b7555967247478",
     "src/models.rs": "d7527f61901ea1af78179fb09cefebf29554baf2e1ab65dc21405cf94a9b2365",
     "licenses/WebView2-LICENSE.txt": "0af8f1b807512aae39c2ac1aa4d0cae65cabecb6fd554b8439a5162a0d6eca55",

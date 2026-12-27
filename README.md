@@ -42,6 +42,15 @@
 - **AI models** — Three FP32 Real-ESRGAN ONNX models (`x4plus Anime 6B`, `x2plus`, `x4plus`) upscale images and animations. **RIFE v4.25 Lite** (`rife_v4.25_lite.onnx`) handles video frame interpolation.
 - **Hardware acceleration** — Choose **Automatic**, **GPU + CPU** or **CPU only**. ResoGlide uses DirectML on Windows, Core ML on Apple Silicon and CUDA, TensorRT, MIGraphX or OpenVINO on Linux.
 
+### Planning and running an export
+
+- **Trim video** — Enter seconds or a timecode such as `01:23.456`, or pause at a frame and select **Use playhead** for either boundary. The selected range includes the start and excludes the end. Choose **Trim only** to re-encode without an AI model. You can also trim before upscaling or interpolation. Queued and saved jobs retain their own ranges.
+- **Slow motion** — Choose **Slow motion** or **AI + slow motion**, then 2×, 4× or 8×. RIFE inserts frames at the original or a chosen output rate. A 5-second selection at 4× lasts 20 seconds. The result must fit within two hours, 120 FPS and 864,000 frames. Interpolation rounds up to a whole output frame.
+- **Sound and subtitles** — Trimming and slow motion re-encode audio and adjust compatible embedded subtitles. Slow motion aims to keep the original pitch. Short sounds may shift slightly. **Save separately** keeps the original subtitle timing.
+- **Estimate processing time** — Test a short sample near the middle of the selected range with the current settings. The estimate can vary with scene motion and system load. Measurements create no history entry or permanent export. During export, **Live preview** shows a reduced view of the latest processed frame.
+- **My profiles** — Save up to 50 profiles on this device across still images, animations, videos and batches. Apply a profile to reuse settings. The current time range stays with the file. Profiles exclude file paths, media and sleep requests.
+- **Sleep after a successful export** — Enable this for one export or queue run. Select **Keep awake** or press Escape during the 30-second countdown to cancel. Failed, stopped or cancelled runs do not trigger sleep. Other pending work or system power settings can prevent sleep.
+
 > **Supported platforms:** macOS Apple Silicon (arm64), Windows x64, and Linux x64. Intel macOS is not supported.
 > **Note:** AI enhancement may invent details that were not in the original media.
 

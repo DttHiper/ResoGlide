@@ -3,15 +3,18 @@
 //!
 //! Policy guarantees:
 //! - Preserves original audio streams without re-encoding (`copy`) whenever the
-//!   stream codec is natively compatible with the selected output container.
+//!   stream codec is natively compatible and timing is unchanged.
 //! - Selects an explicitly supported, non-experimental audio encoder only when
-//!   stream copying is incompatible with the target container.
+//!   stream copying is incompatible with the target container or editing requires filters.
 //! - Never silently discards audio streams or silently reduces audio quality.
 //! - Preserves language, title, channel count/layout, sample rate (when
 //!   encoder-compatible) and stream disposition flags.
 //! - Reports unsupported audio configurations with actionable diagnostics.
 
-use crate::video::{Container, VideoError, probe::AudioStreamInfo, runtime::CodecCapabilities};
+use crate::video::{
+    Container, VideoEdit, VideoError, VideoMetadata, probe::AudioStreamInfo,
+    runtime::CodecCapabilities,
+};
 use std::ffi::OsString;
 
 /// Stream disposition flags preserved across copy and transcode paths.
@@ -130,6 +133,61 @@ pub struct AudioMuxPlan {
     pub subtitles: Vec<super::Subtitle>,
     pub container: Container,
     pub streams: Vec<AudioStreamPlan>,
+    window: Option<TrackWindow>,
+}
+
+/// Absolute source times. Edited video frames are rebased to zero.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TrackWindow {
+    start: f64,
+    end: f64,
+    slow: u8,
+    seek: Option<f64>,
+}
+
+impl TrackWindow {
+    /// Offset and length in output seconds. Keep a silent track if no samples
+    /// overlap the selection, preserving stream order, language and disposition.
+    fn audio_span(self, stream: &AudioStreamPlan) -> (f64, f64) {
+        let first = stream.source_start_time_secs.unwrap_or(self.start);
+        let from = self.start.max(first);
+        let to = stream
+            .source_duration_secs
+            .map_or(self.end, |len| self.end.min(first + len));
+        let factor = f64::from(self.slow);
+        if to - from < 1. / f64::from(stream.source_sample_rate.unwrap_or(48000)) {
+            (0., (self.end - self.start) * factor)
+        } else {
+            ((from - self.start) * factor, (to - from) * factor)
+        }
+    }
+
+    fn audio_filter(self, stream: &AudioStreamPlan) -> String {
+        let (offset, duration) = self.audio_span(stream);
+        let base = self.start + offset / f64::from(self.slow);
+        let mut filter = format!(
+            "atrim=start={:.6}:end={:.6},asetpts=PTS-({base:.6})/TB,aresample=async=1:first_pts=0",
+            self.start, self.end
+        );
+        if self.slow > 1 {
+            // Keep the overlap search stable across digital silence, below
+            // the 32-bit PCM noise floor. Prime each atempo stage by about a
+            // third of its analysis window to limit transient timing drift.
+            let rate = stream.source_sample_rate.unwrap_or(48_000).min(384_000);
+            let preroll = (rate / 24).next_power_of_two() / 3;
+            filter.push_str(",adenorm=level=-220");
+            for _ in 0..self.slow.ilog2() {
+                filter.push_str(&format!(",adelay={preroll}S:all=1,atempo=0.5"));
+            }
+        }
+        // Bound the tail even for short clips and accumulated atempo window
+        // rounding. Rebuild PTS from the final sample count because cascaded
+        // delays can leave the first timestamp unknown.
+        filter.push_str(&format!(
+            ",apad=whole_dur={duration:.6},asetpts=round((N/SR+{offset:.6})/TB),atrim=duration={duration:.6}"
+        ));
+        filter
+    }
 }
 
 impl AudioMuxPlan {
@@ -138,6 +196,7 @@ impl AudioMuxPlan {
             container,
             streams: Vec::new(),
             subtitles: Vec::new(),
+            window: None,
         }
     }
 
@@ -163,6 +222,29 @@ impl AudioMuxPlan {
 
     pub fn any_transcoded(&self) -> bool {
         self.streams.iter().any(|s| !s.action.is_copy())
+    }
+
+    pub(super) fn edited(&self) -> bool {
+        self.window.is_some()
+    }
+
+    pub(super) fn input_seek(&self) -> Option<f64> {
+        // A subtitle may start before the seek point and overlap the cut.
+        self.window.filter(|_| self.subtitles.is_empty())?.seek
+    }
+
+    pub(super) fn expected_timing(&self, stream: &AudioStreamPlan) -> (Option<f64>, Option<f64>) {
+        if let Some(window) = self.window {
+            let (offset, duration) = window.audio_span(stream);
+            (Some(offset), Some(duration))
+        } else {
+            (stream.source_start_time_secs, stream.source_duration_secs)
+        }
+    }
+
+    pub(super) fn caption_filter(&self) -> Option<String> {
+        self.window
+            .map(|w| super::subtitle::clip_filter(w.start, w.end, w.slow))
     }
 
     /// Appends structured, shell-free FFmpeg mapping, codec, metadata and
@@ -209,6 +291,13 @@ impl AudioMuxPlan {
                         args.push(OsString::from(ch.to_string()));
                     }
                 }
+            }
+
+            if let Some(window) = self.window {
+                args.extend([
+                    format!("-filter:a:{out_idx}").into(),
+                    window.audio_filter(plan).into(),
+                ]);
             }
 
             // Copy stream-level metadata and reinforce explicit language/title
@@ -376,7 +465,70 @@ pub fn plan_audio_mux(
         container,
         streams: planned,
         subtitles: Vec::new(),
+        window: None,
     })
+}
+
+/// Plan compatible subtitle streams and all audio on the selected video
+/// timeline. `selected_seconds` is the duration before slow motion.
+pub fn plan_edited_audio_mux(
+    meta: &VideoMetadata,
+    container: Container,
+    capabilities: &CodecCapabilities,
+    policy: AudioCodecPolicy,
+    edit: VideoEdit,
+    selected_seconds: Option<f64>,
+) -> Result<AudioMuxPlan, VideoError> {
+    let mut plan =
+        plan_audio_mux(&meta.audio_streams, container, capabilities, policy)?.with_subtitles(meta);
+    if !edit.is_active() || !plan.needs_source() {
+        return Ok(plan);
+    }
+    if policy == AudioCodecPolicy::CopyOnly && !plan.is_silent() {
+        return Err(VideoError::UnsupportedAudio(
+            "Trimming or slowing video requires audio transcoding. Turn off copy-only audio."
+                .into(),
+        ));
+    }
+    let start = meta.primary_video.start_time_secs.unwrap_or(0.) + edit.start_ms as f64 / 1000.;
+    let duration = selected_seconds.unwrap_or_default();
+    if !matches!(edit.slow, 1 | 2 | 4 | 8)
+        || !start.is_finite()
+        || !duration.is_finite()
+        || duration <= 0.
+        || duration * f64::from(edit.slow) > super::MAX_VIDEO_SECONDS as f64
+    {
+        return Err(VideoError::InvalidTiming(
+            "Invalid edited track timeline".into(),
+        ));
+    }
+    plan.window = Some(TrackWindow {
+        start,
+        end: start + duration,
+        slow: edit.slow,
+        // Include decoder preroll and leave the exact boundary to atrim.
+        seek: (edit.start_ms > 1000 && start > 1.).then_some(start - 1.),
+    });
+    for (stream, source) in plan.streams.iter_mut().zip(&meta.audio_streams) {
+        if !stream.action.is_copy() {
+            continue;
+        }
+        if !capabilities.can_decode_audio(&stream.source_codec) {
+            return Err(VideoError::UnsupportedAudio(format!(
+                "FFmpeg cannot decode audio stream #{} ({}) for editing",
+                source.index, stream.source_codec
+            )));
+        }
+        stream.action =
+            select_transcode_action(source, &stream.source_codec, container, capabilities)?;
+        if let AudioAction::Transcode {
+            reason, encoder, ..
+        } = &mut stream.action
+        {
+            *reason = format!("Editing audio timing requires re-encoding with {encoder}");
+        }
+    }
+    Ok(plan)
 }
 
 fn select_transcode_action(

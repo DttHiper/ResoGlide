@@ -144,8 +144,44 @@ impl Store {
     }
 }
 
+fn instances(dir: &Path, create: bool) -> Option<File> {
+    let file = dir.join("instances.lock");
+    if !dir.symlink_metadata().is_ok_and(|m| m.is_dir())
+        || file.symlink_metadata().is_ok_and(|m| !m.is_file())
+    {
+        return None;
+    }
+    File::options()
+        .read(true)
+        .write(true)
+        .create(create)
+        .truncate(false)
+        .open(file)
+        .ok()
+}
+
 impl Queue {
-    pub(super) fn load(dir: PathBuf, lib: &Library) -> Reply<Self> {
+    // Announce before accepting work. If another process already reserved
+    // sleep, do not start media operations until its submission returns.
+    pub(crate) fn register_instance(&mut self, dir: &Path) {
+        if fs::create_dir_all(dir).is_ok()
+            && let Some(file) = instances(dir, true)
+            && file.lock_shared().is_ok()
+        {
+            self.instance = Some(Arc::new(file));
+        }
+    }
+
+    // The sole batch owner checks for peers without upgrading an existing
+    // lock. Closing either process releases its locks, even after a crash.
+    pub(crate) fn sleep_lock(&self) -> Option<File> {
+        let dir = self.store.as_ref()?.path.parent()?;
+        let file = instances(dir, false)?;
+        file.try_lock().ok()?;
+        Some(file)
+    }
+
+    pub(crate) fn load(dir: PathBuf, lib: &Library) -> Reply<Self> {
         let store = Arc::new(Store::open(dir)?);
         let mut q = Self {
             store: Some(store.clone()),

@@ -1,3 +1,5 @@
+import { Profiles } from "./Profiles";
+import { SleepOption } from "./Sleep";
 import { Resolution, EncodingOptions } from "./Output";
 import { output, type Axes } from "./math";
 import { Advanced, strength } from "./Advanced";
@@ -66,6 +68,9 @@ function Thumb({ job }: { job: Job }) {
 	);
 }
 type Props = {
+	sleepAfter: boolean;
+	changeSleep: (next: boolean) => void;
+	consumeSleep: () => boolean;
 	controls: React.ReactNode;
 	status: string;
 	q: Queue;
@@ -84,6 +89,9 @@ type Props = {
 	work: (fn: () => Promise<void>) => Promise<void>;
 };
 export function Batch({
+	sleepAfter,
+	changeSleep,
+	consumeSleep,
 	controls,
 	status,
 	q,
@@ -193,7 +201,9 @@ export function Batch({
 				}
 			}, 220);
 			try {
-				update(await invoke<Queue>("run_queue"));
+				update(
+					await invoke<Queue>("run_queue", { sleepAfter: consumeSleep() }),
+				);
 			} catch (e) {
 				update(await invoke<Queue>("queue_state"));
 				throw e;
@@ -501,6 +511,24 @@ export function Batch({
 					</button>
 				</h2>
 				<fieldset disabled={locked}>
+					<Profiles
+						kind="batch"
+						t={t}
+						settings={settings}
+						canSave={!axes && model?.status === "ready"}
+						apply={(p) => {
+							if (
+								!models.some(
+									(m) => m.id === p.settings.model && m.status === "ready",
+								)
+							) {
+								setError("profile_model:");
+								return;
+							}
+							setDraft(undefined);
+							change(p.settings);
+						}}
+					/>
 					{selectedJob ? (
 						<div className="scope">
 							<b>{selectedJob.name}</b>
@@ -728,6 +756,12 @@ export function Batch({
 						)}
 					</small>
 				</div>
+				<SleepOption
+					value={sleepAfter}
+					change={changeSleep}
+					disabled={locked || running}
+					t={t}
+				/>
 				<div className="bottom">{action}</div>
 			</aside>
 			<div className="mobile">

@@ -36,7 +36,7 @@ use crate::{
             resolve_encoding_profile, resolve_stream_transport, resolve_video_output_format,
             validate_enhanceable_video,
         },
-        plan_audio_mux,
+        plan_edited_audio_mux,
         probe::{FrameRateMode, VideoMetadata, inspect_video, probe_packet_timestamps_bounded},
         runtime::{EncodingProfile, FfmpegRuntime},
         segment::{SegmentReader, SegmentWriter, select_checkpoint_codec},
@@ -58,6 +58,8 @@ use std::{
 /// Options controlling persistent checkpointing, recovery and workspace cleanup.
 #[derive(Debug, Clone)]
 pub struct RecoveryOptions {
+    /// Optional source-relative trim and playback slowdown.
+    pub edit: super::VideoEdit,
     /// Optional frame rate interpolation (CPU block motion or AI RIFE) during verified segment assembly.
     pub interpolation: Option<FrameRateEnhancement>,
     /// Verified RIFE v4.25 Lite ONNX model path when `interpolation` uses RIFE.
@@ -85,6 +87,7 @@ impl Default for RecoveryOptions {
     fn default() -> Self {
         Self {
             interpolation: None,
+            edit: Default::default(),
             rife_model_path: None,
             rife_preference: crate::provider::Preference::Automatic,
             job_id: None,
@@ -296,15 +299,17 @@ fn inspect_job_recovery_unlocked(
         }
     };
 
-    if manifest.output.interpolation.map(FrameRateEnhancement::key)
-        != recovery.interpolation.map(FrameRateEnhancement::key)
+    if manifest.output.edit != recovery.edit
+        || manifest.output.interpolation.map(FrameRateEnhancement::key)
+            != recovery.interpolation.map(FrameRateEnhancement::key)
     {
         return Ok(RecoveryReport {
             job_id: job_id.to_string(),
             manifest_state: manifest.state,
             observed_state: manifest.state,
             eligibility: RecoveryEligibility::Incompatible {
-                reason: "Interpolation backend or target rate differs from checkpoint".into(),
+                reason: "Trim range, playback speed or interpolation differs from checkpoint"
+                    .into(),
             },
             verified_segments: 0,
             recovered_frames: 0,
@@ -688,13 +693,14 @@ where
 
                 let meta = inspect_video(runtime, &m.source.path, &options.limits)?;
                 let prof = profile_from_manifest(&m.output);
-                let aplan = plan_audio_mux(
-                    &meta.audio_streams,
+                let aplan = plan_edited_audio_mux(
+                    &meta,
                     prof.container,
                     &runtime.capabilities,
                     m.audio.policy,
-                )?
-                .with_subtitles(&meta);
+                    m.output.edit,
+                    m.timing.source_duration_secs,
+                )?;
                 let in_fmt = meta.primary_video.decoded_frame_format();
                 let sc_fmt =
                     FrameFormat::rgb24(m.enhancement.scaled_width, m.enhancement.scaled_height);
@@ -767,13 +773,14 @@ where
 
                 let meta = inspect_video(runtime, &m.source.path, &options.limits)?;
                 let prof = profile_from_manifest(&m.output);
-                let aplan = plan_audio_mux(
-                    &meta.audio_streams,
+                let aplan = plan_edited_audio_mux(
+                    &meta,
                     prof.container,
                     &runtime.capabilities,
                     m.audio.policy,
-                )?
-                .with_subtitles(&meta);
+                    m.output.edit,
+                    m.timing.source_duration_secs,
+                )?;
                 let in_fmt = meta.primary_video.decoded_frame_format();
                 let sc_fmt =
                     FrameFormat::rgb24(m.enhancement.scaled_width, m.enhancement.scaled_height);
@@ -949,7 +956,7 @@ where
         let est = job_space(
             &manifest,
             remaining,
-            input_format,
+            &metadata.primary_video,
             output_format,
             workspace.root(),
             output_parent,
@@ -1089,7 +1096,6 @@ where
                 &job_dir,
                 &mut m,
                 &metadata,
-                input_format,
                 output_format,
                 output_parent,
                 options,
@@ -1164,7 +1170,6 @@ where
         &profile,
         &metadata.primary_video,
         &audio_plan,
-        input_format,
         output_format,
         output_parent,
         options,
@@ -1302,7 +1307,38 @@ pub fn run_checkpointed_pipeline<P, F>(
     processor: &mut P,
     options: &VideoEnhanceOptions,
     recovery: &RecoveryOptions,
+    on_progress: F,
+) -> Result<CheckpointedPipelineSummary, VideoError>
+where
+    P: FrameProcessor,
+    F: FnMut(VideoProgress),
+{
+    run_checkpointed_pipeline_inspecting(
+        runtime,
+        workspace,
+        input_path,
+        output_path,
+        processor,
+        options,
+        recovery,
+        on_progress,
+        |_| {},
+    )
+}
+
+/// As in [`run_checkpointed_pipeline`], also observe each output frame before
+/// encoding, including generated RIFE samples. Encoder retries do not replay taps.
+#[allow(clippy::too_many_arguments)]
+pub fn run_checkpointed_pipeline_inspecting<P, F>(
+    runtime: &FfmpegRuntime,
+    workspace: &VideoWorkspace,
+    input_path: &Path,
+    output_path: &Path,
+    processor: &mut P,
+    options: &VideoEnhanceOptions,
+    recovery: &RecoveryOptions,
     mut on_progress: F,
+    mut pre_encode_tap: impl FnMut(&VideoFrame),
 ) -> Result<CheckpointedPipelineSummary, VideoError>
 where
     P: FrameProcessor,
@@ -1389,13 +1425,14 @@ where
 
                 let meta = inspect_video(runtime, &m.source.path, &options.limits)?;
                 let prof = profile_from_manifest(&m.output);
-                let aplan = plan_audio_mux(
-                    &meta.audio_streams,
+                let aplan = plan_edited_audio_mux(
+                    &meta,
                     prof.container,
                     &runtime.capabilities,
                     m.audio.policy,
-                )?
-                .with_subtitles(&meta);
+                    m.output.edit,
+                    m.timing.source_duration_secs,
+                )?;
                 let in_fmt = meta.primary_video.decoded_frame_format();
                 let out_fmt =
                     FrameFormat::rgb24(m.enhancement.output_width, m.enhancement.output_height);
@@ -1447,13 +1484,14 @@ where
 
                 let meta = inspect_video(runtime, &m.source.path, &options.limits)?;
                 let prof = profile_from_manifest(&m.output);
-                let aplan = plan_audio_mux(
-                    &meta.audio_streams,
+                let aplan = plan_edited_audio_mux(
+                    &meta,
                     prof.container,
                     &runtime.capabilities,
                     m.audio.policy,
-                )?
-                .with_subtitles(&meta);
+                    m.output.edit,
+                    m.timing.source_duration_secs,
+                )?;
                 let in_fmt = meta.primary_video.decoded_frame_format();
                 let out_fmt = processor.output_format(in_fmt)?;
                 (
@@ -1579,7 +1617,7 @@ where
         let est = job_space(
             &manifest,
             remaining,
-            input_format,
+            &metadata.primary_video,
             output_format,
             workspace.root(),
             output_parent,
@@ -1605,21 +1643,7 @@ where
             return Err(err);
         }
 
-        let start_frame = manifest.completed_frames();
-        let decode_cfg = DecodeConfig {
-            accel_mode: options.accel_mode,
-            probe_packet_pts: false,
-            limits: options.limits.clone(),
-            transport: StreamTransport::Nut,
-            start_frame_index: start_frame,
-        };
-        let mut decoder = FfmpegFrameDecoder::open_with_metadata(
-            runtime,
-            &manifest.source.path,
-            metadata.clone(),
-            Vec::new(),
-            decode_cfg,
-        )?;
+        let mut decoder = checkpoint_decoder(runtime, &metadata, &manifest, options)?;
         if let Some(last_seg) = manifest.segments.last() {
             decoder.advance_to_verified_boundary(
                 last_seg.start_frame_index + last_seg.frame_count - 1,
@@ -1767,7 +1791,7 @@ where
                 let est = job_space(
                     &manifest,
                     rem,
-                    input_format,
+                    &metadata.primary_video,
                     output_format,
                     workspace.root(),
                     output_parent,
@@ -1809,7 +1833,7 @@ where
                 let est = job_space(
                     &manifest,
                     rem,
-                    input_format,
+                    &metadata.primary_video,
                     output_format,
                     workspace.root(),
                     output_parent,
@@ -1982,7 +2006,6 @@ where
     }
 
     let assembly_started = crate::control::ActiveTimer::now();
-    let mut noop_tap = |_: &VideoFrame| {};
     let (encode, assembly_provider) = match assemble_verified_segments(
         runtime,
         workspace,
@@ -1991,7 +2014,6 @@ where
         &profile,
         &metadata.primary_video,
         &audio_plan,
-        input_format,
         output_format,
         output_parent,
         options,
@@ -2001,7 +2023,7 @@ where
         frames_reused,
         1,
         &mut on_progress,
-        &mut noop_tap,
+        &mut pre_encode_tap,
     ) {
         Ok(e) => e,
         Err(VideoError::SavedForLater) => return suspend(&job_dir, &mut manifest, &options.limits),
@@ -2074,6 +2096,33 @@ where
     })
 }
 
+fn checkpoint_decoder(
+    runtime: &FfmpegRuntime,
+    metadata: &VideoMetadata,
+    manifest: &VideoJobManifest,
+    options: &VideoEnhanceOptions,
+) -> Result<FfmpegFrameDecoder, VideoError> {
+    let mut meta = metadata.clone();
+    if manifest.output.edit.is_trimmed() {
+        meta.primary_video.exact_frame_count = manifest.timing.reliable_total_frames;
+        meta.primary_video.estimated_frame_count = manifest.timing.estimated_total_frames;
+    }
+    FfmpegFrameDecoder::open_with_edit(
+        runtime,
+        &manifest.source.path,
+        meta,
+        Vec::new(),
+        DecodeConfig {
+            accel_mode: options.accel_mode,
+            probe_packet_pts: false,
+            limits: options.limits.clone(),
+            transport: StreamTransport::Nut,
+            start_frame_index: manifest.completed_frames(),
+        },
+        manifest.output.edit,
+    )
+}
+
 struct AiAttemptCounts {
     suspended: bool,
     decoder: String,
@@ -2090,7 +2139,6 @@ fn run_checkpointed_ai_attempt<F, T>(
     job_dir: &Path,
     manifest: &mut VideoJobManifest,
     metadata: &VideoMetadata,
-    input_format: FrameFormat,
     output_format: FrameFormat,
     output_parent: &Path,
     options: &VideoEnhanceOptions,
@@ -2112,22 +2160,8 @@ where
     let total_segments_est = reliable_total.map(|t| t.div_ceil(seg_max_frames).max(1) as u32);
     let job_id = manifest.job_id.clone();
 
-    let start_frame = manifest.completed_frames();
-    let decode_cfg = DecodeConfig {
-        accel_mode: options.accel_mode,
-        probe_packet_pts: false,
-        limits: options.limits.clone(),
-        transport: StreamTransport::Nut,
-        start_frame_index: start_frame,
-    };
-    let mut decoder = FfmpegFrameDecoder::open_with_metadata(
-        runtime,
-        &manifest.source.path,
-        metadata.clone(),
-        Vec::new(),
-        decode_cfg,
-    )
-    .map_err(box_video_err)?;
+    let mut decoder =
+        checkpoint_decoder(runtime, metadata, manifest, options).map_err(box_video_err)?;
 
     if let Some(last_seg) = manifest.segments.last() {
         decoder
@@ -2210,7 +2244,7 @@ where
             let est = job_space(
                 manifest,
                 rem,
-                input_format,
+                &metadata.primary_video,
                 output_format,
                 workspace.root(),
                 output_parent,
@@ -2244,7 +2278,7 @@ where
             let est = job_space(
                 manifest,
                 rem,
-                input_format,
+                &metadata.primary_video,
                 output_format,
                 workspace.root(),
                 output_parent,
@@ -2477,7 +2511,6 @@ fn assemble_verified_segments<F, P>(
     profile: &EncodingProfile,
     source: &super::VideoStreamInfo,
     audio_plan: &AudioMuxPlan,
-    input_format: FrameFormat,
     output_format: FrameFormat,
     output_parent: &Path,
     options: &VideoEnhanceOptions,
@@ -2528,7 +2561,7 @@ where
     let est = job_space(
         manifest,
         Some(0),
-        input_format,
+        source,
         output_format,
         workspace.root(),
         output_parent,
@@ -2569,15 +2602,54 @@ where
     };
     let mut fallback = false;
     let mut tapped = 0;
+    let edited = manifest.output.edit.is_active();
+    let tail = if edited && grid.is_none() {
+        let last = if total_frames == 1 {
+            0
+        } else {
+            manifest.last_verified_pts().ok_or_else(|| {
+                VideoError::CorruptCheckpoint("Missing final frame timestamp".into())
+            })?
+        };
+        let duration = manifest
+            .timing
+            .video_duration_ticks
+            .and_then(|end| end.checked_sub(last))
+            .filter(|&n| n > 0)
+            .ok_or_else(|| {
+                VideoError::InvalidTiming("Last picture outside selected interval".into())
+            })?;
+        Some((last, duration))
+    } else {
+        None
+    };
     let mut attempt = |kind: Option<super::HwAccelKind>| {
         check_cancelled()?;
         check_available_space(output_parent, est.required_output_bytes, true)?;
+        let mut encoding = super::acceleration::profile(profile, kind, source);
+        if let Some((last, duration)) = tail {
+            let seconds = manifest.timing.source_time_base.ticks_to_secs(duration);
+            let frames = seconds * manifest.timing.effective_frame_rate.as_f64();
+            if encoding.encoder == "libx264" && (frames - 1.0).abs() > 1e-6 {
+                // With B-frame reordering MP4 derives the last sample
+                // duration from DTS, which can hide a partial packet.
+                encoding.extra_args.extend(["-bf".into(), "0".into()]);
+            }
+            // A sub-frame out point needs a partial final packet. Output -t
+            // alone removes later packets but never shortens the last one.
+            encoding.extra_args.extend([
+                "-bsf:v".into(),
+                format!(
+                    r"setts=pts=PTS:dts=DTS:duration=if(eq(PTS\,{last})\,{duration}\,DURATION)"
+                ),
+            ]);
+        }
         let encode_cfg = EncodeConfig {
             output_path: manifest.output.output_path.clone(),
             format: output_format,
             frame_rate: grid.map_or(manifest.timing.effective_frame_rate, |g| g.rate),
             time_base: grid.map_or(manifest.timing.source_time_base, |g| g.tb),
-            profile: super::acceleration::profile(profile, kind, source),
+            profile: encoding,
             accel_mode: kind.map_or(
                 super::MediaAccelMode::CpuOnly,
                 super::MediaAccelMode::PreferHardware,
@@ -2597,7 +2669,7 @@ where
         let mut prev_emitted_pts: Option<i64> = None;
         let target_tb = manifest.timing.source_time_base.reduce();
 
-        let mut interpolation = grid.map(Interpolator::new);
+        let mut interpolation = grid.map(|g| Interpolator::new(g, edited));
         let mut emit = |frame: &VideoFrame, live_provider: Option<&str>| {
             use crate::video::FrameSink;
             if frame.timestamp.index >= tapped {
@@ -2691,9 +2763,20 @@ where
                         Rational::rescale_q(d, frame.timestamp.time_base, target_tb)
                     }
                 });
+                // Hold the first picture at t=0 without pulling the rest
+                // of the clip forward. A grid renderer handles its own hold.
+                let output_pts = if edited && interpolation.is_none() && global_frame_index == 0 {
+                    0
+                } else {
+                    pts
+                };
+                let duration_ticks = tail
+                    .filter(|(last, _)| *last == output_pts)
+                    .map(|(_, duration)| duration)
+                    .or(duration_ticks);
                 frame.timestamp = FrameTimestamp::from_pts(
                     global_frame_index,
-                    Some(pts),
+                    Some(output_pts),
                     target_tb,
                     duration_ticks,
                 );
@@ -2960,14 +3043,6 @@ fn prepare_fresh_manifest(
     }
 
     let profile = resolve_encoding_profile(runtime, &abs_output, options)?;
-    let audio_plan = plan_audio_mux(
-        &metadata.audio_streams,
-        profile.container,
-        &runtime.capabilities,
-        options.audio_policy,
-    )?
-    .with_subtitles(&metadata);
-
     let has_nonzero_start = metadata
         .primary_video
         .start_time_secs
@@ -3018,16 +3093,33 @@ fn prepare_fresh_manifest(
                     native_scale: 4,
                     precision: "fp32".into(),
                 },
-                provider::Preference::Cpu,
+                if recovery
+                    .interpolation
+                    .is_some_and(FrameRateEnhancement::is_rife)
+                {
+                    recovery.rife_preference
+                } else {
+                    provider::Preference::Cpu
+                },
                 input_format,
                 input_format,
             )
         };
 
+    recovery.edit.check_mode(recovery.interpolation)?;
     let mut timing = video_timing(&metadata, packet_timing.as_ref())?;
-    if recovery.interpolation.is_some() {
+    if recovery.interpolation.is_some() || recovery.edit.is_active() {
         measure_duration(runtime, &metadata, &mut timing, &options.limits)?;
     }
+    let timing = recovery.edit.timing(&timing, &options.limits)?;
+    let audio_plan = plan_edited_audio_mux(
+        &metadata,
+        profile.container,
+        &runtime.capabilities,
+        options.audio_policy,
+        recovery.edit,
+        timing.source_duration_secs,
+    )?;
     let effective_seg_frames =
         segment_length(&timing, recovery.segment_max_frames, &options.limits);
 
@@ -3056,7 +3148,9 @@ fn prepare_fresh_manifest(
         .collect();
 
     let manifest = VideoJobManifest {
-        schema_version: if recovery.interpolation.is_some() {
+        schema_version: if recovery.edit.is_active() {
+            super::checkpoint::EDIT_SCHEMA
+        } else if recovery.interpolation.is_some() {
             super::checkpoint::MOTION_SCHEMA
         } else {
             VIDEO_JOB_SCHEMA_VERSION
@@ -3111,6 +3205,7 @@ fn prepare_fresh_manifest(
             checkpoint_codec,
             segment_max_frames: effective_seg_frames,
             interpolation: recovery.interpolation,
+            edit: recovery.edit,
         },
         audio: AudioConfig {
             policy: options.audio_policy,
@@ -3689,7 +3784,7 @@ fn output_grid(
 fn job_space(
     manifest: &VideoJobManifest,
     remaining: Option<u64>,
-    input: FrameFormat,
+    source: &super::VideoStreamInfo,
     output: FrameFormat,
     workspace: &Path,
     destination: &Path,
@@ -3698,8 +3793,12 @@ fn job_space(
     estimate_disk_space(
         output,
         remaining,
-        manifest.source.file_size,
-        input,
+        manifest.output.edit.source_bytes(
+            manifest.source.file_size,
+            source.duration_secs,
+            manifest.timing.source_duration_secs,
+        ),
+        source.decoded_frame_format(),
         manifest.timing.source_duration_secs,
         manifest.timing.effective_frame_rate,
         manifest.output.checkpoint_codec,

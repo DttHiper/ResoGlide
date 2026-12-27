@@ -133,16 +133,18 @@ impl Store {
         &mut self,
         mut execute: impl FnMut(&Entry) -> Reply<bool>,
         mut report: impl FnMut(&[Entry]),
-    ) -> Reply<()> {
+    ) -> Reply<bool> {
+        let mut processed = false;
         for i in 0..self.rows.len() {
             if self.rows[i].status == Status::Done {
                 continue;
             }
             if !self.run_one(i, &mut execute, &mut report)? {
-                break;
+                return Ok(false);
             }
+            processed = true;
         }
-        Ok(())
+        Ok(processed)
     }
 
     fn run_one(
@@ -202,7 +204,13 @@ fn execute(app: &AppHandle, row: &Entry) -> Reply<bool> {
         ..Default::default()
     };
     Ok(matches!(
-        export(app, &mut ws, row.settings.clone(), plan, Some(&row.id))?,
+        export(
+            app,
+            &mut ws,
+            row.settings.clone(),
+            plan,
+            Run::Queued(&row.id)
+        )?,
         Some(Export::Finished { .. })
     ))
 }
@@ -225,6 +233,16 @@ fn current(app: &AppHandle) -> Reply<Store> {
             .map_err(err)?
             .join("video-queue"),
     )
+}
+
+// Keep the cross-instance lock through the sleep request.
+pub(crate) fn idle_lock(app: &AppHandle) -> Option<File> {
+    let queue = current(app).ok()?;
+    queue
+        .rows
+        .iter()
+        .all(|r| r.status == Status::Done)
+        .then_some(queue._lock)
 }
 
 #[derive(Deserialize)]
@@ -259,16 +277,8 @@ fn append_to(
     for source in paths {
         let stem = source.file_stem().ok_or("video_input:")?.to_string_lossy();
         let output = folder.join(format!("{stem}-resoglide.{ext}"));
-        let clip = inspect(app, &source)?;
-        if !clip
-            .details
-            .formats
-            .iter()
-            .any(|f| f.ext == ext && (!options.plan.copy || f.copy))
-        {
-            return Err("video_format:".into());
-        }
-        interpolation(options.plan.target, clip.details.fps, clip.details.mode)?;
+        let mut clip = inspect(app, &source)?;
+        options.plan.schedule(&mut clip, ext)?;
         queue.push(
             source,
             &clip,
@@ -288,7 +298,13 @@ pub async fn video_queue(
     id: Option<String>,
     settings: Option<Settings>,
     plan: Option<Plan>,
+    sleep_after: Option<bool>,
 ) -> Reply<Vec<Entry>> {
+    let sleep = match action {
+        Action::Run => crate::power::begin(&app, sleep_after),
+        Action::List => Default::default(),
+        _ => crate::power::begin(&app, None),
+    };
     task(app, move |app, ws| {
         let mut queue = current(app)?;
         match action {
@@ -334,7 +350,8 @@ pub async fn video_queue(
                 let settings = settings.ok_or("video_job:")?;
                 let mut plan = plan.ok_or("video_job:")?;
                 plan.resume = None;
-                let clip = ws.video.as_ref().ok_or("video_job:")?;
+                let clip = ws.video.as_mut().ok_or("video_job:")?;
+                plan.schedule(clip, &settings.format)?;
                 let ext = clip
                     .details
                     .formats
@@ -362,16 +379,21 @@ pub async fn video_queue(
                     let _ = app.emit("video-queue", rows);
                 };
                 let process = |row: &Entry| execute(app, row);
-                if let Some(id) = id {
+                let complete = if let Some(id) = id {
                     // Resume from the checkpoint panel without starting unrelated rows.
                     let i = queue
                         .rows
                         .iter()
                         .position(|row| row.id == id && row.status != Status::Done)
                         .ok_or("video_job:")?;
-                    queue.run_one(i, process, report)?;
+                    queue.run_one(i, process, report)?
                 } else {
-                    queue.run(process, report)?;
+                    queue.run(process, report)?
+                };
+                drop(queue._lock);
+                drop(_job);
+                if complete {
+                    sleep.complete(app);
                 }
                 return Ok(queue.rows);
             }
@@ -386,6 +408,7 @@ pub async fn video_queue(
 fn stop_at_full_disk_and_reopen_without_replaying() {
     let dir = tempfile::tempdir().unwrap();
     let mut queue = Store::open(dir.path()).unwrap();
+    assert!(!queue.run(|_| panic!("empty queue"), |_| {}).unwrap());
     for i in 0..3 {
         queue.rows.push(Entry {
             id: i.to_string(),
@@ -404,6 +427,7 @@ fn stop_at_full_disk_and_reopen_without_replaying() {
                 software: false,
                 copy: false,
                 resume: None,
+                timeline: VideoEdit::default().into(),
             },
             status: Status::Waiting,
         });
@@ -427,8 +451,9 @@ fn stop_at_full_disk_and_reopen_without_replaying() {
     );
     assert_eq!(queue.rows[2].plan.target, Some(62));
     assert!(queue.rows[0].output.exists());
+    assert!(!queue.run(|_| Ok(false), |_| {}).unwrap());
     let mut ids = Vec::new();
-    queue
+    let finished = queue
         .run(
             |r| {
                 ids.push(r.id.clone());
@@ -437,5 +462,7 @@ fn stop_at_full_disk_and_reopen_without_replaying() {
             |_| {},
         )
         .unwrap();
+    assert!(finished);
     assert_eq!(ids, ["1", "2"]);
+    assert!(!queue.run(|_| panic!("already complete"), |_| {}).unwrap());
 }

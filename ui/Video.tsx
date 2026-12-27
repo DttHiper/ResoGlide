@@ -1,10 +1,18 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useCallback } from "react";
 import { Pause, Play, Volume2, VolumeX } from "lucide-react";
+import { VideoRange } from "./VideoRange";
 import type { Translate } from "./Viewer";
 import {
 	type Clip,
 	type Plan,
-	clock,
+	type Timeline,
+	sourcePosition,
+	editIssue,
+	edited,
+	outputDuration,
+	slowFactors,
+	needsRife,
+	validRate,
 	canDouble,
 	rateLabel,
 	durationLabel,
@@ -31,7 +39,7 @@ export function SubtitleTracks({
 						{sub.forced && t(" · Forced", " · Zorunlu")}
 					</small>
 					{sub.formats.includes(format) ? (
-						<small>{t("Included in output", "Çıktıya kopyalanacak")}</small>
+						<small>{t("Included in output", "Çıktıda yer alacak")}</small>
 					) : (
 						<>
 							<small>
@@ -56,6 +64,7 @@ export function SubtitleTracks({
 }
 
 export function VideoOptions({
+	position,
 	format,
 	saveSubtitle,
 	v,
@@ -68,6 +77,7 @@ export function VideoOptions({
 	format: string;
 	saveSubtitle: (i: number) => void;
 	v: Clip;
+	position: { current: number };
 	p: Plan;
 	rifeReady: boolean;
 	manageModels: () => void;
@@ -77,6 +87,11 @@ export function VideoOptions({
 	const excluded = v.subtitles.filter(
 		(sub) => !sub.formats.includes(format),
 	).length;
+	const slow = p.slow ?? 1;
+	const minimum = Math.floor(v.fps / slow) + 1;
+	const minSlow = slowFactors.find((n) => n * 120 > v.fps);
+	const duration = outputDuration(v, p);
+	const issue = editIssue(v, p);
 	const target = canDouble(v) ? 0 : Math.max(60, Math.floor(v.fps) + 1);
 	return (
 		<>
@@ -133,14 +148,40 @@ export function VideoOptions({
 				<label>
 					{t("Processing", "İşlem")}
 					<select
-						value={!p.spatial ? "motion" : p.target === null ? "ai" : "both"}
-						onChange={(e) =>
+						value={
+							slow > 1
+								? p.spatial
+									? "slowAI"
+									: "slow"
+								: p.target === null
+									? p.spatial
+										? "ai"
+										: "trim"
+									: p.spatial
+										? "both"
+										: "motion"
+						}
+						onChange={(e) => {
+							const mode = e.target.value;
+							const slowing = mode === "slow" || mode === "slowAI";
 							change({
 								...p,
-								spatial: e.target.value !== "motion",
-								target: e.target.value === "ai" ? null : (p.target ?? target),
-							})
-						}
+								spatial: ["ai", "both", "slowAI"].includes(mode),
+								target: slowing
+									? slow > 1
+										? p.target
+										: v.fps > 120
+											? 120
+											: null
+									: mode === "motion" || mode === "both"
+										? slow > 1
+											? target
+											: (p.target ?? target)
+										: null,
+								slow: slowing ? Math.max(minSlow ?? 2, slow) : 1,
+								copy: !slowing && p.copy,
+							});
+						}}
 					>
 						<option value="ai">
 							{t("AI enhancement", "Yapay zekâ ile iyileştirme")}
@@ -151,45 +192,91 @@ export function VideoOptions({
 						<option value="both" disabled={v.fps >= 120}>
 							{t("AI + interpolation", "Yapay zekâ + ara kare")}
 						</option>
+						<option value="slow" disabled={!minSlow}>
+							{t("Slow motion", "Ağır çekim")}
+						</option>
+						<option value="slowAI" disabled={!minSlow}>
+							{t("AI + slow motion", "Yapay zekâ + ağır çekim")}
+						</option>
+						<option value="trim">{t("Trim only", "Yalnızca kırp")}</option>
 					</select>
 				</label>
-				{p.target !== null && (
+				{slow > 1 && (
+					<fieldset className="slow-options">
+						<legend>{t("Slow down by", "Yavaşlatma")}</legend>
+						{slowFactors.map((factor) => (
+							<button
+								type="button"
+								key={factor}
+								disabled={factor * 120 <= v.fps}
+								aria-pressed={slow === factor}
+								onClick={() => change({ ...p, slow: factor })}
+							>
+								{factor}×
+							</button>
+						))}
+					</fieldset>
+				)}
+				{needsRife(p) && (
 					<>
 						<label>
-							FPS
+							{t("Output FPS", "Çıktı FPS")}
 							<select
-								value={p.target === 0 ? "double" : "target"}
+								value={
+									p.target === null
+										? "original"
+										: p.target === 0
+											? "double"
+											: "target"
+								}
 								onChange={(e) =>
 									change({
 										...p,
 										target:
-											e.target.value === "double"
-												? 0
-												: Math.max(60, Math.floor(v.fps) + 1),
+											e.target.value === "original"
+												? null
+												: e.target.value === "double"
+													? 0
+													: Math.min(120, Math.max(60, minimum)),
 									})
 								}
 							>
-								{canDouble(v) && (
-									<option value="double">
-										2× · {rateLabel(v.fps * 2)} FPS
+								{slow > 1 ? (
+									<option value="original" disabled={v.fps > 120}>
+										{t("Original", "Özgün")} · {rateLabel(v.fps)} FPS
 									</option>
+								) : (
+									canDouble(v) && (
+										<option value="double">
+											2× · {rateLabel(v.fps * 2)} FPS
+										</option>
+									)
 								)}
 								<option value="target">{t("Target", "Hedef")}</option>
 							</select>
 						</label>
-						{p.target !== 0 && (
+						{p.target !== null && p.target !== 0 && (
 							<label className="target-rate">
 								{t("Target FPS", "Hedef FPS")}
 								<input
 									type="number"
-									min={Math.floor(v.fps) + 1}
+									min={minimum}
 									max={120}
+									aria-invalid={!validRate(v, p)}
 									value={p.target < 0 ? "" : p.target}
 									onChange={(e) =>
 										change({ ...p, target: +e.target.value || -1 })
 									}
 								/>
 							</label>
+						)}
+						{!validRate(v, p) && (
+							<small role="status" className="edit-hint">
+								{t(
+									`Choose a whole frame rate from ${minimum} to 120 FPS.`,
+									`${minimum} ile 120 FPS arasında tam sayı gir.`,
+								)}
+							</small>
 						)}
 						<small>RIFE v4.25 Lite</small>
 						{!rifeReady && (
@@ -204,6 +291,34 @@ export function VideoOptions({
 					</>
 				)}
 			</div>
+			<VideoRange v={v} p={p} change={change} position={position} t={t} />
+			{issue ? (
+				<small className="edit-hint" role="status">
+					{issue === "range"
+						? t(
+								"Set the start before the end, within the video.",
+								"Başlangıç bitişten önce olmalı. İki konumu da video içinden seç.",
+							)
+						: issue === "duration"
+							? t(
+									"Output exceeds 2 hours. Shorten the range or reduce slow motion.",
+									"Çıktı 2 saati geçiyor. Aralığı kısalt veya yavaşlatmayı azalt.",
+								)
+							: issue === "empty"
+								? t("Choose the part to keep.", "Kalacak bölümü seç.")
+								: t(
+										"Check the speed and audio settings.",
+										"Hız ve ses ayarlarını kontrol et.",
+									)}
+				</small>
+			) : (
+				edited(p) &&
+				duration != null && (
+					<small className="edit-hint">
+						{t("Output duration", "Çıktı süresi")} · {durationLabel(duration)}
+					</small>
+				)
+			)}
 		</>
 	);
 }
@@ -218,7 +333,21 @@ export function useClip(
 	third?: string,
 	position?: { current: number },
 	initialTime = 0,
+	timeline?: Timeline,
+	sampleOffset = 0,
 ) {
+	// Use the exported clip as the clock (and audio) for edits. Seeking the
+	// original avoids relying on unsupported 1/8 playback rates in WebViews.
+	const edit = timeline && edited(timeline) && after ? timeline : undefined;
+	const slowed = !!edit && (edit.slow ?? 1) > 1;
+	const peerTime = useCallback(
+		(time: number) => (edit ? sourcePosition(time, edit) : time),
+		[edit],
+	);
+	function recordTime(time: number) {
+		if (position) position.current = sampleOffset + peerTime(time);
+		seek(time);
+	}
 	const a = useRef<HTMLVideoElement>(null),
 		b = useRef<HTMLVideoElement>(null),
 		c = useRef<HTMLVideoElement>(null);
@@ -238,21 +367,25 @@ export function useClip(
 	}, [busy]);
 	useEffect(() => {
 		if (!playing || !after || noCompare) return;
-		const timer = setInterval(() => {
-			const x = a.current;
-			for (const y of [b.current, c.current]) {
-				if (
-					x &&
-					y &&
-					y.readyState >= 2 &&
-					!y.seeking &&
-					Math.abs(x.currentTime - y.currentTime) > 0.04
-				)
-					y.currentTime = x.currentTime;
-			}
-		}, 100);
+		const timer = setInterval(
+			() => {
+				const x = a.current;
+				for (const y of [b.current, c.current]) {
+					if (
+						x &&
+						y &&
+						y.readyState >= 2 &&
+						!y.seeking &&
+						Math.abs(peerTime(x.currentTime) - y.currentTime) >
+							(slowed ? 0.008 : 0.04)
+					)
+						y.currentTime = peerTime(x.currentTime);
+				}
+			},
+			slowed ? 40 : 100,
+		);
 		return () => clearInterval(timer);
-	}, [playing, after, noCompare]);
+	}, [playing, after, noCompare, peerTime, slowed]);
 	const [blocked, setBlocked] = useState(false);
 	const level = muted ? 0 : volume;
 	const percent = t(`${level}%`, `%${level}`);
@@ -262,33 +395,34 @@ export function useClip(
 		<>
 			<video
 				ref={a}
-				src={before}
+				src={edit ? after : before}
 				muted={muted}
 				playsInline
 				preload="metadata"
-				aria-label={t("Original", "Özgün")}
+				aria-label={edit ? t("Result", "Sonuç") : t("Original", "Özgün")}
 				onError={() => fail(true)}
 				onLoadedMetadata={(e) => {
-					if (initialTime > 0) e.currentTarget.currentTime = initialTime;
+					if (initialTime > 0 && !edit)
+						e.currentTarget.currentTime = initialTime;
+					recordTime(e.currentTarget.currentTime);
 					duration(
 						Number.isFinite(e.currentTarget.duration)
 							? e.currentTarget.duration
 							: 0,
 					);
 				}}
-				onTimeUpdate={(e) => {
-					seek(e.currentTarget.currentTime);
-					if (position) position.current = e.currentTarget.currentTime;
-				}}
+				onTimeUpdate={(e) => recordTime(e.currentTarget.currentTime)}
 				onSeeked={(e) => {
+					recordTime(e.currentTarget.currentTime);
 					for (const y of [b.current, c.current])
-						if (y) y.currentTime = e.currentTarget.currentTime;
+						if (y) y.currentTime = peerTime(e.currentTarget.currentTime);
 				}}
 				onPlay={() => {
 					setBlocked(false);
 					play(true);
 				}}
-				onPause={() => {
+				onPause={(e) => {
+					recordTime(e.currentTarget.currentTime);
 					play(false);
 					b.current?.pause();
 					c.current?.pause();
@@ -297,12 +431,28 @@ export function useClip(
 			{compare && (
 				<video
 					ref={b}
-					src={after}
+					src={edit ? before : after}
+					onLoadedMetadata={(e) => {
+						if (edit)
+							e.currentTarget.currentTime = peerTime(
+								a.current?.currentTime ?? 0,
+							);
+					}}
 					playsInline
 					muted
 					preload="metadata"
-					aria-label={third ? t("Fast", "Hızlı") : t("Result", "Sonuç")}
-					style={{ clipPath: `inset(0 0 0 ${cut}%)` }}
+					aria-label={
+						edit
+							? t("Original", "Özgün")
+							: third
+								? t("Fast", "Hızlı")
+								: t("Result", "Sonuç")
+					}
+					style={{
+						clipPath: edit
+							? `inset(0 ${100 - cut}% 0 0)`
+							: `inset(0 0 0 ${cut}%)`,
+					}}
 					onError={() => disable(true)}
 				/>
 			)}
@@ -349,7 +499,8 @@ export function useClip(
 							});
 							for (const y of [b.current, c.current])
 								if (y) {
-									y.currentTime = x.currentTime;
+									y.currentTime = peerTime(x.currentTime);
+									if (slowed) continue;
 									void y.play().catch(() => {
 										if (!x.paused) disable(true);
 									});
@@ -360,6 +511,7 @@ export function useClip(
 					</button>
 					<input
 						aria-label={t("Seek", "Konum")}
+						aria-valuetext={durationLabel(time, true)}
 						type="range"
 						min={0}
 						max={end}
@@ -367,14 +519,14 @@ export function useClip(
 						value={time}
 						onChange={(e) => {
 							const n = +e.target.value;
-							seek(n);
-							if (position) position.current = n;
+							recordTime(n);
 							if (a.current) a.current.currentTime = n;
-							for (const y of [b.current, c.current]) if (y) y.currentTime = n;
+							for (const y of [b.current, c.current])
+								if (y) y.currentTime = peerTime(n);
 						}}
 					/>
-					<span>
-						{clock(time)} / {clock(end)}
+					<span className="clip-clock">
+						{durationLabel(time, true)} / {durationLabel(end)}
 					</span>
 					<div className="clip-volume">
 						<button

@@ -2,6 +2,15 @@
 
 Official targets are **macOS Apple Silicon (arm64)**, **Windows x64**, and **Linux x64**.
 
+## v1.6.0
+
+- Select a video range using timecodes or the playhead. Trim without a model or process just the selected frames.
+- Estimate export time on this device by measuring a short sample with the chosen settings.
+- Create 2×, 4× or 8× slow motion with RIFE and adjust audio and compatible subtitles to match.
+- Show the latest processed frame during a single export or a video queue.
+- Save local settings profiles for still images, animations, videos and batches.
+- Offer a one-time sleep request after a successful export or queue, with a 30-second cancellation window.
+
 ## v1.5.0
 
 - List saved videos at startup, verify moved sources and warn about model changes before updating.

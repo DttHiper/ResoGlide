@@ -11,11 +11,19 @@ pub enum FrameRateEnhancement {
     Target(Rational),
     RifeDouble,
     RifeTarget(Rational),
+    /// Stretch the presentation timeline, keeping the encoder at `rate`.
+    RifeSlow {
+        factor: u8,
+        rate: Rational,
+    },
 }
 
 impl FrameRateEnhancement {
     pub const fn is_rife(self) -> bool {
-        matches!(self, Self::RifeDouble | Self::RifeTarget(_))
+        matches!(
+            self,
+            Self::RifeDouble | Self::RifeTarget(_) | Self::RifeSlow { .. }
+        )
     }
 
     pub(super) fn key(self) -> String {
@@ -24,6 +32,7 @@ impl FrameRateEnhancement {
             Self::Target(rate) => format!("cpu-block-v1:target:{}", rate.reduce()),
             Self::RifeDouble => "rife-v4:2x".into(),
             Self::RifeTarget(rate) => format!("rife-v4:target:{}", rate.reduce()),
+            Self::RifeSlow { factor, rate } => format!("rife-v4:slow:{factor}:{}", rate.reduce()),
         }
     }
 
@@ -44,6 +53,14 @@ impl FrameRateEnhancement {
         {
             return Ok(Self::RifeTarget(rate));
         }
+        if let Some((factor, raw)) = key
+            .strip_prefix("rife-v4:slow:")
+            .and_then(|s| s.split_once(':'))
+            && let Ok(factor @ (2 | 4 | 8)) = factor.parse::<u8>()
+            && let Some(rate) = Rational::parse(raw).filter(Rational::is_valid)
+        {
+            return Ok(Self::RifeSlow { factor, rate });
+        }
         Err(VideoError::UnsupportedRecovery(format!(
             "Unknown interpolation backend or mode: {key}"
         )))
@@ -59,6 +76,7 @@ pub(super) struct Grid {
     source_tb: Rational,
     duration: i64,
     double: bool,
+    slow: u8,
     max_gap_secs: f64,
 }
 
@@ -72,7 +90,20 @@ impl Grid {
         src: &SourceTimingInfo,
         limits: &VideoLimits,
     ) -> Result<Self, VideoError> {
+        if !src.effective_frame_rate.is_valid() {
+            return Err(timing("Invalid source frame rate"));
+        }
         let nominal = src.effective_frame_rate.reduce();
+        let slow = match mode {
+            FrameRateEnhancement::RifeSlow {
+                factor: f @ (2 | 4 | 8),
+                ..
+            } => f,
+            FrameRateEnhancement::RifeSlow { .. } => {
+                return Err(timing("Unsupported slow motion factor"));
+            }
+            _ => 1,
+        };
         let rate = match mode {
             FrameRateEnhancement::Double | FrameRateEnhancement::RifeDouble
                 if src.frame_rate_mode != FrameRateMode::Constant =>
@@ -88,24 +119,26 @@ impl Grid {
                     .ok_or_else(|| timing("FPS overflow"))?,
                 den: nominal.den,
             },
-            FrameRateEnhancement::Target(r) | FrameRateEnhancement::RifeTarget(r) => r,
+            FrameRateEnhancement::Target(r)
+            | FrameRateEnhancement::RifeTarget(r)
+            | FrameRateEnhancement::RifeSlow { rate: r, .. } => r,
         };
         if !rate.is_valid() || !nominal.is_valid() || !src.source_time_base.is_valid() {
             return Err(timing("Invalid interpolation rate or time base"));
         }
         let rate = rate.reduce();
-        if u128::from(rate.num) * u128::from(nominal.den)
-            <= u128::from(nominal.num) * u128::from(rate.den)
-        {
-            return Err(timing(
-                "Target FPS must exceed the source average frame rate",
-            ));
-        }
         if rate.num > 65535
             || rate.den > 65535
             || rate.num > super::MAX_INTERPOLATION_FPS * rate.den
         {
             return Err(timing("Target exceeds 120 FPS or encoder rational limits"));
+        }
+        let effective_num = u128::from(rate.num) * u128::from(slow);
+        if effective_num * u128::from(nominal.den) <= u128::from(nominal.num) * u128::from(rate.den)
+        {
+            return Err(timing(
+                "Effective target FPS must exceed the source average frame rate",
+            ));
         }
         let duration = src.video_duration_ticks.filter(|d| *d > 0).ok_or_else(|| {
             timing("Interpolation requires a known video duration in stream ticks")
@@ -113,14 +146,17 @@ impl Grid {
         let source_tb = src.source_time_base;
         if source_tb.num > i32::MAX as u64
             || source_tb.den > i32::MAX as u64
-            || source_tb.ticks_to_secs(duration) > limits.max_duration_secs
+            || source_tb.ticks_to_secs(duration) * f64::from(slow)
+                > limits
+                    .max_duration_secs
+                    .min(super::MAX_VIDEO_SECONDS as f64)
         {
             return Err(VideoError::LimitExceeded(
                 "Interpolation timeline exceeds duration or stream time-base bounds".into(),
             ));
         }
         let numerator = (duration as u128 * u128::from(source_tb.num))
-            .checked_mul(rate.num.into())
+            .checked_mul(effective_num)
             .ok_or_else(|| timing("Duration overflow"))?;
         let count = numerator.div_ceil(u128::from(source_tb.den) * u128::from(rate.den));
         // Respect explicitly tighter work budgets. The standard input cap
@@ -145,6 +181,7 @@ impl Grid {
             count: count as u64,
             source_tb,
             duration,
+            slow,
             double: matches!(
                 mode,
                 FrameRateEnhancement::Double | FrameRateEnhancement::RifeDouble
@@ -169,7 +206,8 @@ impl Grid {
 
 pub(super) struct Interpolator {
     pub grid: Grid,
-    origin: Option<i64>,
+    edited: bool,
+    first_pts: Option<i64>,
     previous: Option<VideoFrame>,
     scratch: Option<VideoFrame>,
     vectors: Vec<Motion>,
@@ -177,10 +215,11 @@ pub(super) struct Interpolator {
 }
 
 impl Interpolator {
-    pub fn new(grid: Grid) -> Self {
+    pub fn new(grid: Grid, edited: bool) -> Self {
         Self {
             grid,
-            origin: None,
+            edited,
+            first_pts: None,
             previous: None,
             scratch: None,
             vectors: Vec::new(),
@@ -208,11 +247,12 @@ impl Interpolator {
     ) -> Result<(), VideoError> {
         let g = self.grid;
         let Some(left) = self.previous.as_mut() else {
-            self.origin = next.as_ref().and_then(|f| f.timestamp.pts);
+            self.first_pts = next.as_ref().and_then(|f| f.timestamp.pts);
             self.previous = next;
             return Ok(());
         };
-        let origin = self.origin.ok_or_else(|| timing("Missing first PTS"))?;
+        let first = self.first_pts.ok_or_else(|| timing("Missing first PTS"))?;
+        let origin = if self.edited { 0 } else { first };
         let relative = |f: &VideoFrame| {
             f.timestamp
                 .pts
@@ -228,14 +268,21 @@ impl Interpolator {
         if a < 0 || b <= a || b > g.duration || g.source_tb.ticks_to_secs(b - a) > g.max_gap_secs {
             return Err(timing("Source interval outside video duration"));
         }
-        let scale = i128::from(g.source_tb.num) * i128::from(g.rate.num);
+        let scale = i128::from(g.source_tb.num) * i128::from(g.rate.num) * i128::from(g.slow);
         let stride = i128::from(g.source_tb.den) * i128::from(g.rate.den);
         let start = i128::from(a) * scale;
         let end = i128::from(b) * scale;
-        if g.double && (start - i128::from(left.timestamp.index) * 2 * stride).abs() > scale / 2 {
+        if g.double
+            && (start
+                - i128::from(first - origin) * scale
+                - i128::from(left.timestamp.index) * 2 * stride)
+                .abs()
+                > scale / 2
+        {
             return Err(timing("2x detected a variable cadence. Specify target FPS"));
         }
         let mut estimated = false;
+        let mut cut = None;
         while self.index < g.count {
             let position = i128::from(self.index) * stride;
             if position >= end {
@@ -254,7 +301,19 @@ impl Interpolator {
                 out.timestamp = ts;
                 let phase = (position - start) as f64 / (end - start) as f64;
                 let live_provider = if let Some(rife_session) = rife.as_deref_mut() {
-                    rife_session.interpolate(left, right, phase, &mut out.data)?;
+                    // Classify once per pair. An edited scene change
+                    // must wait for its original presentation time.
+                    if *cut.get_or_insert_with(|| {
+                        super::rife::is_scene_cut_or_identical(&left.data, &right.data)
+                    }) {
+                        out.data.copy_from_slice(if self.edited || phase <= 0.5 {
+                            &left.data
+                        } else {
+                            &right.data
+                        });
+                    } else {
+                        rife_session.interpolate(left, right, phase, &mut out.data)?;
+                    }
                     Some(rife_session.provider())
                 } else {
                     if !estimated {
@@ -473,7 +532,9 @@ impl Interpolator {
 
     pub(super) fn check_header(&self, video: &super::VideoStreamInfo) -> Result<(), VideoError> {
         let g = self.grid;
-        let _ = self.origin.ok_or_else(|| timing("Missing source start"))?;
+        let _ = self
+            .first_pts
+            .ok_or_else(|| timing("Missing source start"))?;
         if self.index != g.count
             || video.duration_ticks.is_some_and(|d| {
                 (video.time_base.ticks_to_secs(d) - g.count as f64 / g.rate.as_f64()).abs() > 0.002
@@ -491,7 +552,10 @@ impl Interpolator {
         pts: i64,
     ) -> Result<f64, VideoError> {
         let g = self.grid;
-        let origin = self.origin.ok_or_else(|| timing("Missing source start"))?;
+        let first = self
+            .first_pts
+            .ok_or_else(|| timing("Missing source start"))?;
+        let origin = if self.edited { 0 } else { first };
         let expected = g.timestamp(origin, n)?.pts_secs.ok_or_else(Self::fail)?;
         let diff = (video.time_base.ticks_to_secs(pts) - expected).abs();
         if diff > 0.002 || n >= g.count {
@@ -570,6 +634,82 @@ mod tests {
     }
 
     #[test]
+    fn slow_motion_uses_exact_source_clock_and_separate_output_bounds() {
+        use super::FrameRateEnhancement::RifeSlow;
+        use crate::video::VideoEdit;
+        let limits = VideoLimits::default();
+        let rate = Rational::new(30000, 1001).unwrap();
+        let source = timing_info(rate, 120);
+        let edit = VideoEdit {
+            start_ms: 1001,
+            end_ms: Some(2002),
+            slow: 8,
+        };
+        let clip = edit.timing(&source, &limits).unwrap();
+        assert_eq!(clip.reliable_total_frames, Some(30));
+        assert_eq!(clip.video_duration_ticks, Some(30));
+        let partial = VideoEdit {
+            end_ms: Some(1101),
+            ..edit
+        }
+        .timing(&source, &limits)
+        .unwrap();
+        assert_eq!(partial.source_time_base, Rational::new(1, 30000).unwrap());
+        assert_eq!(partial.video_duration_ticks, Some(3000));
+        assert_eq!(partial.reliable_total_frames, Some(3));
+        assert_eq!(
+            edit.source_bytes(400, Some(4.004), clip.source_duration_secs),
+            100
+        );
+        assert_eq!(VideoEdit::playback_rate(rate), rate);
+        let large = Rational::new(120000, 1001).unwrap();
+        let playback = VideoEdit::playback_rate(large);
+        assert!(playback.num <= 65535 && playback.den <= 65535);
+        assert!((playback.as_f64() - large.as_f64()).abs() < 0.001);
+        let grid = Grid::new(RifeSlow { factor: 8, rate }, &clip, &limits).unwrap();
+        assert_eq!(grid.count, 240);
+        assert_eq!(grid.rate, rate);
+        let exact = timing_info(Rational::new(30, 1).unwrap(), 27000);
+        let mode = RifeSlow {
+            factor: 8,
+            rate: Rational::new(120, 1).unwrap(),
+        };
+        assert_eq!(Grid::new(mode, &exact, &limits).unwrap().count, 864000);
+        let too_long = timing_info(exact.effective_frame_rate, 27001);
+        assert!(Grid::new(mode, &too_long, &limits).is_err());
+        assert!(
+            Grid::new(
+                RifeSlow {
+                    factor: 8,
+                    rate: Rational::new(121, 1).unwrap()
+                },
+                &clip,
+                &limits
+            )
+            .is_err()
+        );
+        assert!(Grid::new(RifeSlow { factor: 3, rate }, &clip, &limits).is_err());
+        for bad in [
+            VideoEdit { slow: 0, ..edit },
+            VideoEdit { slow: 3, ..edit },
+            VideoEdit {
+                start_ms: 2002,
+                ..edit
+            },
+            VideoEdit {
+                end_ms: Some(4005),
+                ..edit
+            },
+            VideoEdit {
+                start_ms: u64::MAX,
+                ..edit
+            },
+        ] {
+            assert!(bad.timing(&source, &limits).is_err());
+        }
+    }
+
+    #[test]
     fn fractional_grid_never_accumulates_rounding_error() {
         let limits = VideoLimits::default();
         for (source, expected) in [("24", "48"), ("30", "60"), ("30000/1001", "60000/1001")] {
@@ -624,8 +764,10 @@ mod tests {
         let _guard = crate::CANCEL_LOCK.lock().unwrap();
         crate::reset();
         let info = timing_info(Rational::parse("24").unwrap(), 4);
-        let mut engine =
-            Interpolator::new(Grid::new(Double, &info, &VideoLimits::default()).unwrap());
+        let mut engine = Interpolator::new(
+            Grid::new(Double, &info, &VideoLimits::default()).unwrap(),
+            false,
+        );
         let white = vec![255; 96 * 64 * 3];
         let mut samples = Vec::new();
         let mut emit = |f: &VideoFrame| {

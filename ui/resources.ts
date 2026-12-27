@@ -1,5 +1,29 @@
 import { toolError } from "./setupState.ts";
 const messages = {
+	profile_model: [
+		"Install the models required by this profile first.",
+		"Önce profil için gereken modelleri kur.",
+	],
+	profile_format: [
+		"This profile’s dimensions, format or frame rate do not fit the current file and range.",
+		"Profilin boyutu, biçimi veya kare hızı bu dosya ve aralıkla uyumlu değil.",
+	],
+	video_range: [
+		"Choose a valid range containing at least one frame. Keep the output within two hours.",
+		"En az bir kare içeren geçerli bir aralık seç. Çıktı iki saati aşmamalı.",
+	],
+	video_slow: [
+		"Check the frame rate and speed. Use up to 120 FPS and two hours of output.",
+		"Kare hızı ve yavaşlatmayı kontrol et. Çıktı en fazla 120 FPS ve iki saat olabilir.",
+	],
+	video_edit_audio: [
+		"Edited audio requires a compatible encoder. Disable copy-only audio or change formats.",
+		"Düzenlenen ses için uyumlu kodlayıcı gerekir. Yalnızca kopyalamayı kapat veya biçimi değiştir.",
+	],
+	video_measure: [
+		"Could not measure enough frames. Try a longer selection.",
+		"Ölçüm için yeterli kare alınamadı. Daha uzun bir aralık dene.",
+	],
 	video_space: [
 		"Not enough free space. Free space and retry.",
 		"Yeterli boş alan yok. Alan açıp tekrar dene.",

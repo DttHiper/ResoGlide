@@ -4,6 +4,16 @@ use super::{
 };
 use std::{ffi::OsString, path::Path};
 
+/// Discard packets outside [start, end) without modifying the payload. For
+/// cues crossing either edge, clamp both ends before scaling in stream ticks.
+pub(super) fn clip_filter(start: f64, end: f64, slow: u8) -> String {
+    format!(
+        "noise=amount=0:drop='lte(pts+duration,round({start:.6}/tb))+gte(pts,round({end:.6}/tb))',\
+         setts=ts='max(PTS-round({start:.6}/TB),0)*{slow}':\
+         duration='(min(PTS+DURATION,round({end:.6}/TB))-max(PTS,round({start:.6}/TB)))*{slow}'"
+    )
+}
+
 /// Copy a selected stream without OCR or re-encoding. A Matroska subtitle
 /// container retains language, forced/default flags and bitmap data.
 pub fn export_subtitle(

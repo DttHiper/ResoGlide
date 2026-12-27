@@ -1,3 +1,7 @@
+pub mod estimate;
+pub mod live;
+mod plan;
+use plan::{Schedule, Timeline};
 pub mod preview;
 pub mod serial;
 use super::{
@@ -54,6 +58,8 @@ pub struct Plan {
     target: Option<u32>,
     copy: bool,
     resume: Option<String>,
+    #[serde(flatten)]
+    timeline: Timeline,
 }
 #[derive(Serialize)]
 pub struct Job {
@@ -65,6 +71,8 @@ pub struct Job {
     bytes: u64,
     requires: Vec<String>,
     reason: Option<&'static str>,
+    #[serde(flatten)]
+    timeline: Timeline,
 }
 fn err(e: impl ToString) -> String {
     e.to_string()
@@ -247,6 +255,7 @@ fn describe(store: &VideoWorkspace, id: String) -> Option<Job> {
             model: String::new(),
             requires: vec![],
             reason: Some("damaged"),
+            timeline: VideoEdit::default().into(),
         });
     };
     if m.job_id != id || !is_checkpoint_visible(m.state) {
@@ -261,7 +270,7 @@ fn describe(store: &VideoWorkspace, id: String) -> Option<Job> {
     }
     let reason = if store.is_job_locked(&id).unwrap_or(true) {
         Some("locked")
-    } else if !supported_job(&m.model.model_id, m.output.interpolation)
+    } else if !supported_manifest(&m)
         || video_spec(&m.model.model_id).is_some_and(|spec| spec.hash != m.model.model_sha256)
     {
         Some("model")
@@ -297,12 +306,16 @@ fn describe(store: &VideoWorkspace, id: String) -> Option<Job> {
             .into_owned(),
         path: m.output.output_path.display().to_string(),
         frames: m.completed_frames(),
+        timeline: m.output.edit.into(),
         model: job_label(&m.model.model_id, m.output.interpolation),
     })
 }
 
 #[tauri::command]
 pub async fn video_jobs(app: AppHandle, discard: Option<String>) -> Reply<Vec<Job>> {
+    if discard.is_some() {
+        crate::power::cancel(&app);
+    }
     task(app, move |app, _| {
         let store = workspace(app)?;
         if let Some(id) = discard {
@@ -322,7 +335,12 @@ pub async fn video_jobs(app: AppHandle, discard: Option<String>) -> Reply<Vec<Jo
 }
 
 #[tauri::command]
-pub async fn open_checkpoint(app: AppHandle, id: String, relink: bool) -> Reply<Option<Info>> {
+pub async fn open_checkpoint(
+    app: AppHandle,
+    id: String,
+    relink: bool,
+) -> Reply<Option<plan::Checkpoint>> {
+    crate::power::cancel(&app);
     task(app, move |app, ws| {
         resoglide_core::reset();
         let store = workspace(app)?;
@@ -345,13 +363,17 @@ pub async fn open_checkpoint(app: AppHandle, id: String, relink: bool) -> Reply<
                 .map_err(|e| format!("video_changed:{e}"))?;
             path
         } else {
-            m.source.path
+            m.source.path.clone()
         };
         let clip = inspect(app, &path)?;
         if clip.digest != m.source.sha256 {
             return Err("video_changed:".into());
         }
-        activate(app, ws, path, clip).map(Some)
+        Ok(Some(plan::Checkpoint {
+            plan: Plan::from_saved(&m, clip.timing.effective_frame_rate)?,
+            settings: plan::saved_settings(&m),
+            info: activate(app, ws, path, clip)?,
+        }))
     })
     .await
 }
@@ -378,6 +400,7 @@ fn choose_path(app: &AppHandle, source: &Path, ext: &str) -> Reply<Option<PathBu
 
 #[tauri::command]
 pub async fn video_destination(app: AppHandle, format: String) -> Reply<Option<String>> {
+    crate::power::cancel(&app);
     task(app, move |app, ws| {
         let clip = ws.video.as_mut().ok_or("video_job:")?;
         let ext = clip
@@ -413,17 +436,21 @@ pub struct Budget {
 
 fn cost(
     clip: &Clip,
-    mode: Option<FrameRateEnhancement>,
+    schedule: &Schedule,
     out: FrameFormat,
     root: &Path,
     parent: &Path,
 ) -> Reply<DiskSpaceEstimate> {
     let limits = VideoLimits::default();
-    let timing = &clip.timing;
+    let timing = &schedule.timing;
     Ok(estimate_disk_space(
         out,
         timing.reliable_total_frames,
-        clip.meta.file_size,
+        schedule.edit.source_bytes(
+            clip.meta.file_size,
+            clip.meta.primary_video.duration_secs,
+            timing.source_duration_secs,
+        ),
         clip.meta.primary_video.decoded_frame_format(),
         timing.source_duration_secs,
         timing.effective_frame_rate,
@@ -433,7 +460,7 @@ fn cost(
         parent,
         &limits,
     )
-    .with_interpolation(timing.effective_frame_rate, mode))
+    .with_interpolation(timing.effective_frame_rate, schedule.mode))
 }
 
 #[tauri::command]
@@ -446,29 +473,20 @@ pub async fn video_budget(
 ) -> Reply<Budget> {
     task(app, move |app, ws| {
         let clip = ws.video.as_mut().ok_or("video_job:")?;
-        if plan.target.is_some() && clip.timing.video_duration_ticks.is_none() {
-            resoglide_core::reset();
-            measure_duration(
-                &clip.runtime,
-                &clip.meta,
-                &mut clip.timing,
-                &VideoLimits::default(),
-            )
-            .map_err(err)?;
-        }
+        resoglide_core::reset();
+        let schedule = plan.schedule(clip, &format)?;
         let path = clip
             .destination
             .as_ref()
             .filter(|p| kind(p).is_some_and(|v| v.extension() == format));
         let store = workspace(app)?;
         let parent = path.unwrap_or(&ws.source).parent().ok_or("video_format:")?;
-        let mode = interpolation(plan.target, clip.details.fps, clip.details.mode)?;
         let limits = VideoLimits::default();
-        let timing = &clip.timing;
-        let frames = planned_frames(timing, mode, &limits).map_err(err)?;
+        let timing = &schedule.timing;
+        let frames = schedule.frames;
         let out = FrameFormat::rgb24(width, height);
         out.validate(&limits).map_err(err)?;
-        let est = cost(clip, mode, out, store.root(), parent)?;
+        let est = cost(clip, &schedule, out, store.root(), parent)?;
         let free = est.available(store.root(), parent).map_err(err)?;
         Ok(Budget {
             frames,
@@ -494,6 +512,7 @@ pub async fn save_subtitle(
     index: usize,
     queued: Option<String>,
 ) -> Reply<Option<String>> {
+    crate::power::cancel(&app);
     task(app, move |app, ws| {
         resoglide_core::reset();
         let item = queued
@@ -543,8 +562,16 @@ fn job_label(id: &str, fps: Option<FrameRateEnhancement>) -> String {
         Some(m) if motion => format!("{} + RIFE", m.name),
         Some(m) => m.name.into(),
         None if id == "deterministic" && motion => "RIFE".into(),
+        None if id == "deterministic" => "1×".into(),
         None => id.into(),
     }
+}
+fn supported_manifest(m: &VideoJobManifest) -> bool {
+    supported_job(&m.model.model_id, m.output.interpolation)
+        || (m.model.model_id == "deterministic"
+            && m.output.interpolation.is_none()
+            && m.output.edit.is_active()
+            && m.output.edit.slow == 1)
 }
 fn supported_job(model: &str, fps: Option<FrameRateEnhancement>) -> bool {
     (video_spec(model).is_some() || (model == "deterministic" && fps.is_some()))
@@ -587,6 +614,8 @@ pub enum Export {
         checkpoint: bool,
     },
     Finished {
+        #[serde(flatten)]
+        timeline: Timeline,
         codecs: Codecs,
         path: String,
         provider: String,
@@ -608,12 +637,24 @@ pub async fn process_video(
     app: AppHandle,
     settings: Settings,
     plan: Plan,
+    sleep_after: Option<bool>,
 ) -> Reply<Option<Export>> {
+    let sleep = crate::power::begin(&app, sleep_after);
     task(app, move |app, ws| {
         resoglide_core::reset();
-        export(app, ws, settings, plan, None)
+        let result = export(app, ws, settings, plan, Run::Single)?;
+        if matches!(result, Some(Export::Finished { .. })) {
+            sleep.complete(app);
+        }
+        Ok(result)
     })
     .await
+}
+
+enum Run<'a> {
+    Single,
+    Queued(&'a str),
+    Measure(&'a Path, &'a mut estimate::Sample),
 }
 
 fn export(
@@ -621,7 +662,7 @@ fn export(
     ws: &mut Workspace,
     mut settings: Settings,
     plan: Plan,
-    queued: Option<&str>,
+    run: Run<'_>,
 ) -> Reply<Option<Export>> {
     let _job = app
         .state::<crate::updater::MaintenanceGate>()
@@ -631,7 +672,15 @@ fn export(
     if runtime != clip.runtime {
         return Err("ffmpeg:changed".into());
     }
-    let store = workspace(app)?;
+    let (queued, sample_dir, sample) = match run {
+        Run::Single => (None, None, None),
+        Run::Queued(id) => (Some(id), None, None),
+        Run::Measure(dir, meter) => (None, Some(dir), Some(meter)),
+    };
+    let store = match sample_dir {
+        Some(dir) => VideoWorkspace::open_or_create(dir.join("jobs")).map_err(err)?,
+        None => workspace(app)?,
+    };
     let mut spatial = plan.spatial;
     let mut opts = VideoEnhanceOptions {
         accel_mode: if plan.software {
@@ -648,30 +697,31 @@ fn export(
     };
     let mut previous = None;
     let mut published = false;
-    let plan_is_new = plan.resume.is_none();
+    let schedule = if plan.resume.is_none() {
+        Some(plan.schedule(clip, &settings.format)?)
+    } else {
+        None
+    };
     if let Some(id) = plan.resume {
         let m = saved(&store, &id)?;
         if ws.source != m.source.path || clip.digest != m.source.sha256 {
             return Err("video_changed:".into());
         }
         opts.accel_mode = m.output.accel_mode;
-        if !supported_job(&m.model.model_id, m.output.interpolation) {
+        if !supported_manifest(&m) {
             return Err("video_job:".into());
         }
         spatial = m.model.model_id != "deterministic";
-        settings.model = m.model.model_id;
-        settings.scale = m.enhancement.scale;
-        settings.width = m.enhancement.target_width;
-        settings.height = m.enhancement.target_height;
-        settings.denoise = m.enhancement.denoise as u8;
-        settings.processor = Some(m.execution.processor_preference.as_str().into());
-        settings.format = m.output.container.extension().into();
+        settings = plan::saved_settings(&m);
         opts.audio_policy = m.audio.policy;
+        rec.edit = m.output.edit;
         rec.interpolation = m.output.interpolation;
         published = m.workspace.expected_final_sha256.is_some();
         previous = Some(m.output.output_path);
     } else {
-        rec.interpolation = interpolation(plan.target, clip.details.fps, clip.details.mode)?;
+        let selected = schedule.as_ref().ok_or("video_job:")?;
+        rec.edit = selected.edit;
+        rec.interpolation = selected.mode;
         if plan.copy {
             opts.audio_policy = AudioCodecPolicy::CopyOnly;
         }
@@ -713,12 +763,15 @@ fn export(
                 .map_err(err)?;
         (out.width, out.height)
     } else {
-        if rec.interpolation.is_none() || v.display_width % 2 != 0 || v.display_height % 2 != 0 {
+        if (rec.interpolation.is_none() && !rec.edit.is_active())
+            || v.display_width % 2 != 0
+            || v.display_height % 2 != 0
+        {
             return Err("video_format:".into());
         }
         settings = Settings {
             format: ext.into(),
-            model: "RIFE v4.25 Lite".into(),
+            model: if use_rife { "RIFE v4.25 Lite" } else { "1×" }.into(),
             processor: Some(preference.as_str().into()),
             auto: preference != resoglide_core::provider::Preference::Cpu,
             scale: 1,
@@ -726,7 +779,13 @@ fn export(
         };
         (v.display_width, v.display_height)
     };
-    let path = if let Some(path) = previous {
+    let path = if let Some(dir) = sample_dir {
+        let selected = schedule.as_ref().ok_or("video_measure:")?;
+        rec.edit = estimate::Sample::selection(selected, u64::from(w) * u64::from(h))?;
+        // Only the temporary sample needs an accurate cut through a copied track.
+        opts.audio_policy = AudioCodecPolicy::PreserveOrTranscode;
+        dir.join(format!("sample.{ext}"))
+    } else if let Some(path) = previous {
         path
     } else if let Some(path) = clip
         .destination
@@ -750,24 +809,47 @@ fn export(
     }
     #[cfg(feature = "private-media")]
     crate::payload::private_config(&app.path().resource_dir().map_err(err)?)?;
-    if plan_is_new {
-        let mode = rec.interpolation;
-        let limits = &opts.limits;
-        if mode.is_some() {
-            measure_duration(&clip.runtime, &clip.meta, &mut clip.timing, limits).map_err(err)?;
-        }
-        planned_frames(&clip.timing, mode, limits).map_err(err)?;
+    if let Some(schedule) = &schedule
+        && sample_dir.is_none()
+    {
         let parent = path.parent().ok_or("video_format:")?;
-        cost(clip, mode, FrameFormat::rgb24(w, h), store.root(), parent)?
-            .check(store.root(), parent, false)
-            .map_err(|e| format!("video_space:{e}"))?;
+        cost(
+            clip,
+            schedule,
+            FrameFormat::rgb24(w, h),
+            store.root(),
+            parent,
+        )?
+        .check(store.root(), parent, false)
+        .map_err(|e| format!("video_space:{e}"))?;
     }
     let start = history::now();
-    let _session = super::media_session(app, true)?;
+    let _session = if sample_dir.is_none() {
+        Some(super::media_session(app, true)?)
+    } else {
+        None
+    };
+    let slot = app.state::<live::LatestFrame>();
+    let stream = sample_dir.is_none().then(|| slot.stream());
     let timer = resoglide_core::control::ActiveTimer::now();
     let mut active_job = rec.job_id.clone();
+    let mut source_meter = estimate::Meter::default();
+    let mut output_meter = estimate::Meter::default();
     let result = (|| -> Reply<Option<(String, Codecs)>> {
+        let output_frame = |frame: &VideoFrame| {
+            if let Some(stream) = &stream {
+                // Avoid replaying the same enhanced frames during a plain remux.
+                if !spatial || use_rife {
+                    stream.show(frame);
+                }
+            } else {
+                output_meter.mark(frame.timestamp.index + 1, timer.elapsed().as_secs_f64());
+            }
+        };
         let report = |p: VideoProgress| {
+            if sample_dir.is_some() && p.stage == VideoStage::Enhancing && p.frame_tiles_done == 0 {
+                source_meter.mark(p.completed_frames, timer.elapsed().as_secs_f64());
+            }
             if let Some(id) = p.job_id.as_ref() {
                 active_job = Some(id.clone());
             }
@@ -778,7 +860,11 @@ fn export(
                     p.completed_frames,
                     p.total_frames,
                     p.eta_secs,
-                    p.provider,
+                    if spatial || use_rife {
+                        p.provider
+                    } else {
+                        "deterministic".into()
+                    },
                     p.frame_tiles_done,
                     p.frame_tiles_total,
                 ),
@@ -792,7 +878,7 @@ fn export(
             let _pin = lib.pin(spec, false)?;
             let cached = crate::library::Warmup::take(app, spec.kind);
             let mut runner = lib.runner(spec, preference, cached)?;
-            let result = video_result(enhance_video_resumable(
+            let result = video_result(enhance_video_resumable_inspecting(
                 &clip.runtime,
                 &mut runner,
                 &store,
@@ -801,6 +887,12 @@ fn export(
                 &opts,
                 &rec,
                 report,
+                |_, frame| {
+                    if let Some(stream) = &stream {
+                        stream.show(frame);
+                    }
+                },
+                output_frame,
             ))?;
             Ok(result.map(|result| {
                 (
@@ -813,7 +905,7 @@ fn export(
             if use_rife {
                 assets::init(app)?;
             }
-            let result = video_result(run_checkpointed_pipeline(
+            let result = video_result(run_checkpointed_pipeline_inspecting(
                 &clip.runtime,
                 &store,
                 &ws.source,
@@ -822,10 +914,29 @@ fn export(
                 &opts,
                 &rec,
                 report,
+                output_frame,
             ))?;
-            Ok(result.map(|result| (result.provider, Codecs::new(result.decoder, result.encode))))
+            Ok(result.map(|result| {
+                let provider = if use_rife {
+                    result.provider
+                } else {
+                    "deterministic".into()
+                };
+                (provider, Codecs::new(result.decoder, result.encode))
+            }))
         }
     })();
+    if let Some(sample) = sample {
+        let (provider, _) = result?.ok_or("video_measure:")?;
+        sample.source = source_meter;
+        sample.output = output_meter;
+        sample.finish(
+            schedule.as_ref().ok_or("video_measure:")?,
+            timer.elapsed().as_secs_f64(),
+            provider,
+        )?;
+        return Ok(None);
+    }
     if matches!(result, Ok(None)) {
         return Ok(Some(Export::Deferred { checkpoint: true }));
     }
@@ -874,6 +985,7 @@ fn export(
         app.state::<Media>().set(1, &path, kind(&path).unwrap())?;
     }
     Ok(Some(Export::Finished {
+        timeline: rec.edit.into(),
         codecs,
         provider,
         path: path.display().to_string(),

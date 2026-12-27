@@ -1,3 +1,4 @@
+import type { Timeline } from "./videoPlan";
 import { useClip } from "./Video";
 import { usePlayback, type Track } from "./Playback";
 import { useState, useRef, useEffect } from "react";
@@ -5,6 +6,8 @@ import { Minus, Plus, Maximize, ChevronsLeftRight } from "lucide-react";
 import { anchored, zoomBy, wheel, fit, clamp } from "./math";
 export type Translate = (en: string, tr: string) => string;
 export function Viewer({
+	timeline,
+	sampleOffset,
 	position,
 	sampleLabel,
 	third,
@@ -18,6 +21,8 @@ export function Viewer({
 	h,
 	t,
 }: {
+	timeline?: Timeline;
+	sampleOffset?: number;
 	position?: { current: number };
 	third?: string;
 	sampleLabel?: string;
@@ -95,6 +100,8 @@ export function Viewer({
 		third,
 		position,
 		initialTime,
+		timeline,
+		sampleOffset,
 	);
 	const latest = useRef({ x, y, z, size });
 	latest.current = { x, y, z, size };

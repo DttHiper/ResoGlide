@@ -42,6 +42,15 @@
 - **Yapay zekâ modelleri** — Görselleri ve animasyonları büyütmek için üç FP32 Real-ESRGAN ONNX modeli (`x4plus Anime 6B`, `x2plus`, `x4plus`), videolarda ara kare üretmek için **RIFE v4.25 Lite** (`rife_v4.25_lite.onnx`) kullanılır.
 - **Donanım hızlandırma** — **Otomatik**, **GPU + CPU** ve **Yalnızca CPU** modları arasında seçim yapabilirsiniz. ResoGlide Windows’ta DirectML, Apple Silicon’da Core ML, Linux’ta CUDA, TensorRT, MIGraphX veya OpenVINO kullanır.
 
+### Dışa aktarımı hazırlama ve başlatma
+
+- **Videoyu kırp** — Başlangıç ve bitiş için saniye veya `01:23.456` gibi bir zaman kodu girin. İsterseniz videoyu istediğiniz karede duraklatıp **Konumu al** düğmesini kullanın. Başlangıç anı seçime dahildir, bitiş anı hariçtir. **Yalnızca kırp** videoyu yapay zekâ modeli kullanmadan yeniden kodlar. Büyütme veya ara kare üretiminden önce de kırpabilirsiniz. Kuyruktaki ve kaydedilen her iş kendi aralığını korur.
+- **Ağır çekim** — **Ağır çekim** veya **Yapay zekâ + ağır çekim** modunda 2×, 4× ya da 8× seçin. RIFE, özgün veya seçtiğiniz çıktı kare hızına göre ara kareler üretir. Örneğin 5 saniyelik bir bölüm 4× ağır çekimde 20 saniye sürer. Çıktı en fazla iki saat, 120 FPS ve 864.000 kare olabilir. Ara kare üretiminde süre bir sonraki tam kareye yuvarlanır.
+- **Ses ve altyazı** — Kırpma ve ağır çekim sırasında ses yeniden kodlanır, uyumlu gömülü altyazıların zamanlaması ayarlanır. Ağır çekimde sesin özgün tonu korunmaya çalışılır. Kısa seslerin zamanlamasında küçük kaymalar olabilir. **Ayrı kaydet** altyazının özgün zamanlamasını korur.
+- **İşlem süresini tahmin et** — Geçerli ayarlarla seçimin ortasından kısa bir örnek işlenir. Tahmin, sahnedeki harekete ve sistem yüküne göre değişebilir. Ölçüm kalıcı çıktı veya geçmiş kaydı oluşturmaz. Dışa aktarım sırasında **Canlı önizleme** son işlenen karenin küçültülmüş hâlini gösterir.
+- **Profillerim** — Durağan görseller, animasyonlar, videolar ve toplu işlemler için bu cihazda toplam 50 profil saklayabilirsiniz. Profili uyguladığınızda geçerli zaman aralığı korunur. Dosya yolları, medya içeriği ve uyku isteği profile kaydedilmez.
+- **Başarılı kayıt sonrası uyut** — Bu seçeneği tek bir dışa aktarım veya kuyruk için açabilirsiniz. 30 saniyelik geri sayım sırasında **Uyanık tut** düğmesiyle veya Escape tuşuyla iptal edebilirsiniz. İşlem başarısız olur, durdurulur veya iptal edilirse bilgisayar uyutulmaz. Bekleyen işler ve sistemin güç ayarları uykuya geçişi engelleyebilir.
+
 > **Desteklenen platformlar:** macOS Apple Silicon (arm64), Windows x64 ve Linux x64. Intel Mac desteklenmez.
 > **Not:** Yapay zekâ iyileştirmesi özgün görüntüde bulunmayan ayrıntılar üretebilir.
 

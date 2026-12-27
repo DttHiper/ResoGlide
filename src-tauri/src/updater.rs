@@ -85,6 +85,7 @@ pub enum JobKind {
 
 #[derive(Default)]
 struct GateState {
+    sleep: crate::power::Sleep,
     image: usize,
     export: usize,
     video: usize,
@@ -163,11 +164,19 @@ impl Drop for InstallGuard {
 }
 
 impl MaintenanceGate {
+    pub(crate) fn sleep_state<T>(
+        &self,
+        f: impl FnOnce(&mut crate::power::Sleep) -> T,
+    ) -> Option<T> {
+        self.state.lock().ok().map(|mut gate| f(&mut gate.sleep))
+    }
+
     pub fn begin_job(&self, kind: JobKind) -> Reply<JobGuard> {
         let mut state = self.state.lock().map_err(|_| "update_busy:")?;
         if state.installing {
             return Err("update_in_progress:".into());
         }
+        state.sleep.interrupt_countdown();
         match kind {
             JobKind::Image => state.image += 1,
             JobKind::Export => state.export += 1,
@@ -1351,6 +1360,18 @@ impl UpdaterManager {
             .map_err(|_| "update_busy:updater_active".into())
     }
 
+    pub(crate) fn sleep_guard(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
+        let guard = self.begin_operation().ok()?;
+        let state = self.state.lock().ok()?;
+        match state.phase {
+            UpdatePhase::Checking
+            | UpdatePhase::Downloading
+            | UpdatePhase::Installing
+            | UpdatePhase::RestartRequired => None,
+            _ => Some(guard),
+        }
+    }
+
     pub fn cancel_download(&self) {
         self.cancel_download.store(true, Ordering::Relaxed);
     }
@@ -1487,6 +1508,7 @@ pub async fn update_preferences(app: AppHandle, auto_check: bool) -> Reply<Updat
 pub async fn check_for_updates(app: AppHandle) -> Reply<UpdateSnapshot> {
     tauri::async_runtime::spawn_blocking(move || {
         let manager = app.state::<UpdaterManager>();
+        crate::power::cancel(&app);
         let _operation = manager.begin_operation()?;
         let capability = current_platform_capability(&app);
         if !capability.self_update_supported {
@@ -1558,6 +1580,7 @@ pub async fn check_for_updates(app: AppHandle) -> Reply<UpdateSnapshot> {
 pub async fn download_update(app: AppHandle, version: String) -> Reply<UpdateSnapshot> {
     tauri::async_runtime::spawn_blocking(move || {
         let manager = app.state::<UpdaterManager>();
+        crate::power::cancel(&app);
         let _operation = manager.begin_operation()?;
         if let Some(reason) = current_platform_capability(&app).disabled_reason {
             return Err(reason.into());
@@ -1657,6 +1680,7 @@ pub fn cancel_update_download(app: AppHandle) {
 pub async fn install_update(app: AppHandle, version: String) -> Reply<UpdateSnapshot> {
     tauri::async_runtime::spawn_blocking(move || {
         let manager = app.state::<UpdaterManager>();
+        crate::power::cancel(&app);
         let _operation = manager.begin_operation()?;
         let capability = current_platform_capability(&app);
         if !capability.self_update_supported {
@@ -1806,6 +1830,7 @@ pub async fn install_update(app: AppHandle, version: String) -> Reply<UpdateSnap
 pub async fn restart_for_update(app: AppHandle) -> Reply<()> {
     tauri::async_runtime::spawn_blocking(move || {
         let manager = app.state::<UpdaterManager>();
+        crate::power::cancel(&app);
         let _operation = manager.begin_operation()?;
         {
             let mgr = app.state::<UpdaterManager>();

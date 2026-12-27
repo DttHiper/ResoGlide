@@ -715,6 +715,7 @@ impl FastDigest256 {
 }
 
 struct DecodeRetry {
+    edit: super::VideoEdit,
     runtime: FfmpegRuntime,
     path: PathBuf,
     config: DecodeConfig,
@@ -779,6 +780,24 @@ impl FfmpegFrameDecoder {
         packet_timestamps: Vec<FrameTimestamp>,
         config: DecodeConfig,
     ) -> Result<Self, VideoError> {
+        Self::open_with_edit(
+            runtime,
+            path,
+            metadata,
+            packet_timestamps,
+            config,
+            super::VideoEdit::default(),
+        )
+    }
+
+    pub(super) fn open_with_edit(
+        runtime: &FfmpegRuntime,
+        path: &Path,
+        metadata: VideoMetadata,
+        packet_timestamps: Vec<FrameTimestamp>,
+        config: DecodeConfig,
+        edit: super::VideoEdit,
+    ) -> Result<Self, VideoError> {
         check_cancelled()?;
         let stream = &metadata.primary_video;
         let format = stream.decoded_frame_format();
@@ -813,6 +832,7 @@ impl FfmpegFrameDecoder {
         let kind = candidates.pop();
         let retry = kind.map(|_| {
             Box::new(DecodeRetry {
+                edit,
                 runtime: runtime.clone(),
                 path: path.into(),
                 config: DecodeConfig {
@@ -834,17 +854,20 @@ impl FfmpegFrameDecoder {
             metadata,
             packet_timestamps,
             config,
+            edit,
             retry,
             kind,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn spawn(
         runtime: &FfmpegRuntime,
         path: &Path,
         metadata: VideoMetadata,
         packet_timestamps: Vec<FrameTimestamp>,
         config: DecodeConfig,
+        edit: super::VideoEdit,
         retry: Option<Box<DecodeRetry>>,
         kind: Option<HwAccelKind>,
     ) -> Result<Self, VideoError> {
@@ -863,16 +886,21 @@ impl FfmpegFrameDecoder {
         let frame_rate = stream
             .effective_frame_rate()
             .unwrap_or(Rational { num: 30, den: 1 });
-        let time_base = stream.time_base;
-
-        let mut args = build_decode_args_with_start_frame(
+        let (time_base, start, end) = edit.bounds(stream.time_base)?;
+        let window = edit.is_active().then_some(DecodeWindow {
+            source_tb: stream.time_base,
+            origin: stream.start_pts,
+            start,
+            end,
+        });
+        let mut args = decode_args(
             path,
             stream.index,
-            format,
             time_base,
             kind.map_or(MediaAccelMode::CpuOnly, MediaAccelMode::PreferHardware),
             active_transport,
             config.start_frame_index,
+            window,
         );
         if kind == Some(HwAccelKind::IntelQsv) {
             let i = args.iter().position(|a| a == "-i").unwrap();
@@ -1130,6 +1158,7 @@ impl FfmpegFrameDecoder {
             self.metadata.clone(),
             vec![],
             state.config.clone(),
+            state.edit,
             None,
             kind,
         )?;
@@ -1818,6 +1847,33 @@ pub fn build_decode_args_with_start_frame(
     transport: StreamTransport,
     start_frame_index: u64,
 ) -> Vec<OsString> {
+    decode_args(
+        input_path,
+        stream_index,
+        time_base,
+        accel_mode,
+        transport,
+        start_frame_index,
+        None,
+    )
+}
+
+struct DecodeWindow {
+    source_tb: Rational,
+    origin: Option<i64>,
+    start: i64,
+    end: Option<i64>,
+}
+
+fn decode_args(
+    input_path: &Path,
+    stream_index: usize,
+    time_base: Rational,
+    accel_mode: MediaAccelMode,
+    transport: StreamTransport,
+    start_frame_index: u64,
+    window: Option<DecodeWindow>,
+) -> Vec<OsString> {
     let mut args = vec![
         OsString::from("-nostdin"),
         OsString::from("-hide_banner"),
@@ -1849,6 +1905,43 @@ pub fn build_decode_args_with_start_frame(
     }
     if transport == StreamTransport::Nut {
         args.push(OsString::from("-copyts"));
+    }
+    if let Some(w) = window {
+        // Seek near the in point while retaining the original stream clock.
+        // Integer trim thresholds exclude the end frame. Resume indices then
+        // refer to the selected interval, including on hardware decoder retry.
+        if let Some(origin) = w.origin {
+            let seek = time_base.ticks_to_secs(w.start) - 1.0;
+            if seek > 0.0 {
+                let start = w.source_tb.ticks_to_secs(origin) + seek;
+                // Our trim is exact. Do not let an implicit accurate-seek
+                // filter add the container's start offset a second time.
+                args.extend(
+                    [
+                        "-noaccurate_seek",
+                        "-seek_timestamp",
+                        "1",
+                        "-ss",
+                        &format!("{start:.6}"),
+                    ]
+                    .map(OsString::from),
+                );
+            }
+            filters.push(format!("setpts=PTS-({origin})"));
+        } else {
+            filters.push("setpts=PTS-STARTPTS".into());
+        }
+        if w.source_tb != time_base {
+            filters.push(format!("settb={time_base}"));
+        }
+        let mut trim = format!("trim=start_pts={}", w.start);
+        if let Some(end) = w.end {
+            trim.push_str(&format!(":end_pts={end}"));
+        }
+        filters.push(trim);
+        // Keep each presentation time relative to the requested cut. The
+        // first selected frame may be later, especially on a VFR timeline.
+        filters.push(format!("setpts=PTS-{}", w.start));
     }
     args.extend([
         OsString::from("-i"),
@@ -1964,11 +2057,15 @@ pub fn build_encode_args_for_transport(
         OsString::from(if has_source { "pipe,file" } else { "pipe" }),
     ];
 
+    let edited = has_source && audio_plan.is_some_and(AudioMuxPlan::edited);
     if let MediaAccelMode::PreferHardware(k) = accel_mode
         && profile.encoder == k.encoder()
     {
         args.push("-xerror".into());
         args.extend(k.device().iter().map(OsString::from));
+    } else if edited {
+        // Do not let audio padding hide decoder errors as silence.
+        args.push("-xerror".into());
     }
     if transport == StreamTransport::Nut {
         // FFmpeg's default 5 MB probesize fits fewer than 2 uncompressed RGB24
@@ -2006,8 +2103,23 @@ pub fn build_encode_args_for_transport(
     }
 
     if has_source && let Some(src) = audio_source_path {
+        if edited {
+            args.extend(["-protocol_whitelist".into(), "file".into()]);
+            if let Some(seek) = audio_plan.and_then(AudioMuxPlan::input_seek) {
+                args.extend([
+                    "-seek_timestamp".into(),
+                    "1".into(),
+                    "-noaccurate_seek".into(),
+                    "-ss".into(),
+                    format!("{seek:.6}").into(),
+                ]);
+            }
+        }
         args.push(OsString::from("-i"));
         args.push(safe_input_arg(src));
+        if edited {
+            args.extend(["-map_chapters".into(), "-1".into()]);
+        }
         args.push(OsString::from("-map"));
         args.push(OsString::from("0:v:0"));
     } else if transport == StreamTransport::Nut {
@@ -2024,6 +2136,9 @@ pub fn build_encode_args_for_transport(
     }
 
     if let Some(plan) = audio_plan.filter(|p| has_source && !p.subtitles.is_empty()) {
+        if let Some(filter) = plan.caption_filter() {
+            args.extend(["-bsf:s".into(), filter.into()]);
+        }
         for (n, sub) in plan.subtitles.iter().enumerate() {
             args.extend([
                 "-map".into(),
@@ -2060,6 +2175,9 @@ pub fn build_encode_args_for_transport(
             args.push(OsString::from("-video_track_timescale"));
             args.push(OsString::from(tb.den.to_string()));
         }
+    } else if edited {
+        // Track filters use absolute source times on both transports.
+        args.push("-copyts".into());
     }
 
     args.extend([
@@ -2091,7 +2209,7 @@ pub(crate) fn verify_encoded_output(
     transport: StreamTransport,
     skip_packet_probe: bool,
 ) -> Result<(VideoMetadata, TimelineVerification), VideoError> {
-    let verified = inspect_video(runtime, temp_path, &config.limits)?;
+    let mut verified = inspect_video(runtime, temp_path, &config.limits)?;
     if verified.container != config.profile.container {
         return Err(VideoError::VerificationFailed(format!(
             "Encoded container mismatch: expected {}, got {}",
@@ -2145,7 +2263,7 @@ pub(crate) fn verify_encoded_output(
         let out_video_start = verified.primary_video.start_time_secs.unwrap_or(0.0);
         let src_video_start = config.source_video_start_secs.unwrap_or(0.0);
 
-        for (planned, actual) in plan.streams.iter().zip(verified.audio_streams.iter()) {
+        for (planned, actual) in plan.streams.iter().zip(&mut verified.audio_streams) {
             let expected_codec = planned.action.expected_output_codec();
             if actual.codec_name != expected_codec {
                 return Err(VideoError::VerificationFailed(format!(
@@ -2161,27 +2279,73 @@ pub(crate) fn verify_encoded_output(
                     planned.output_audio_index
                 )));
             }
-            if let (Some(src_dur), Some(out_dur)) =
-                (planned.source_duration_secs, actual.duration_secs)
+            let (expected_start, expected_duration) = plan.expected_timing(planned);
+            // When a WebM track starts beyond FFprobe's analysis window,
+            // it can inherit the container's start and duration. Check the
+            // actual first packet instead of accepting that synthetic span.
+            if plan.edited()
+                && verified.container == Container::Webm
+                && actual.start_time_secs.unwrap_or(out_video_start) == out_video_start
+                && expected_start.is_some_and(|s| s > src_video_start + 0.080)
+                && let Some(tb) = actual.time_base
             {
+                let packets = probe_packet_timestamps_bounded(
+                    runtime,
+                    temp_path,
+                    actual.index,
+                    tb,
+                    &config.limits,
+                    Some(1),
+                )?;
+                let first = packets
+                    .timestamps
+                    .first()
+                    .filter(|ts| ts.pts.is_some())
+                    .ok_or_else(|| {
+                        VideoError::VerificationFailed(format!(
+                            "Missing first audio packet on stream #{}",
+                            planned.output_audio_index
+                        ))
+                    })?;
+                actual.start_pts = first.pts;
+                actual.start_time_secs = first.pts_secs;
+                if actual.duration_secs == verified.duration_secs {
+                    actual.duration_secs = None;
+                }
+            }
+            // A delayed AAC track can expose a priming packet at the front
+            // and one padded packet at the end, notably at 8 or 11.025 kHz.
+            let priming = if plan.edited()
+                && expected_codec == "aac"
+                && expected_start.is_some_and(|offset| offset > 0.)
+            {
+                actual
+                    .sample_rate
+                    .filter(|r| *r >= 7350)
+                    .map_or(0., |r| 1024. / f64::from(r))
+            } else {
+                0.
+            };
+            if let (Some(src_dur), Some(out_dur)) = (expected_duration, actual.duration_secs) {
                 let diff = (out_dur - src_dur).abs();
                 // Allow container timescale + codec priming/frame rounding
                 // (50 ms for stream copy, 120 ms for AAC/Opus transcode framing).
                 let tolerance = if planned.action.is_copy() {
                     0.050
+                } else if out_dur > src_dur {
+                    0.120_f64.max(2. * priming + 0.002)
                 } else {
                     0.120
                 };
                 if diff > tolerance {
                     return Err(VideoError::VerificationFailed(format!(
-                        "Output audio stream #{} duration mismatch: source {src_dur:.3}s vs output {out_dur:.3}s (diff {diff:.3}s > tolerance {tolerance:.3}s)",
+                        "Output audio stream #{} duration mismatch: expected {src_dur:.3}s vs output {out_dur:.3}s (diff {diff:.3}s > tolerance {tolerance:.3}s)",
                         planned.output_audio_index
                     )));
                 }
                 max_audio_dur_diff = Some(max_audio_dur_diff.map_or(diff, |m| m.max(diff)));
             }
-            if let (Some(src_a_start), Some(out_a_start)) =
-                (planned.source_start_time_secs, actual.start_time_secs)
+            if let (Some(src_a_start), Some(out_a_start)) = (expected_start, actual.start_time_secs)
             {
                 let src_offset = src_a_start - src_video_start;
                 let out_offset = out_a_start - out_video_start;
@@ -2192,12 +2356,14 @@ pub(crate) fn verify_encoded_output(
                     } else {
                         0.040
                     }
+                } else if out_offset < src_offset {
+                    0.080_f64.max(priming + 0.002)
                 } else {
                     0.080
                 };
-                if transport == StreamTransport::Nut && offset_diff > tolerance {
+                if (transport == StreamTransport::Nut || plan.edited()) && offset_diff > tolerance {
                     return Err(VideoError::VerificationFailed(format!(
-                        "Audio-video start offset drift on audio stream #{}: source offset {src_offset:.4}s vs output offset {out_offset:.4}s (diff {offset_diff:.4}s > tolerance {tolerance:.4}s)",
+                        "Audio-video start offset drift on audio stream #{}: expected offset {src_offset:.4}s vs output offset {out_offset:.4}s (diff {offset_diff:.4}s > tolerance {tolerance:.4}s)",
                         planned.output_audio_index
                     )));
                 }
@@ -2308,7 +2474,7 @@ pub(crate) fn verify_encoded_output(
             let audio_longer = config.audio_plan.as_ref().is_some_and(|p| {
                 p.streams
                     .iter()
-                    .filter_map(|s| s.source_duration_secs)
+                    .filter_map(|s| p.expected_timing(s).1)
                     .any(|ad| ad > exp + 0.05)
             });
             let is_format_fallback = config.profile.container == Container::Webm && audio_longer;

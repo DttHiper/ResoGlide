@@ -1,0 +1,199 @@
+.clip-clock,
+.video-range,
+.range-fields input {
+	font-variant-numeric: tabular-nums;
+}
+.profile-settings,
+.video-range {
+	border-bottom: 1px solid var(--line);
+	padding-bottom: 12px;
+	margin-bottom: 16px;
+}
+.profile-settings > summary,
+.video-range > summary {
+	font-weight: 500;
+	min-height: 28px;
+	line-height: 28px;
+}
+.profile-settings > :where(summary) span,
+.video-range > :where(summary) span {
+	float: right;
+	color: var(--sub);
+	font-size: 13px;
+	font-weight: 400;
+}
+.profile-settings label,
+.range-fields label {
+	margin-top: 12px;
+	font-size: 13px;
+}
+.profile-settings input,
+.range-fields input {
+	width: 100%;
+	margin-top: 4px;
+	background: var(--panel);
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	color: inherit;
+	font: inherit;
+	height: 36px;
+	padding-inline: 8px;
+}
+.profile-settings button,
+.video-range button {
+	font-size: 13px;
+	color: var(--accent);
+	padding-inline: 8px;
+	min-height: 32px;
+}
+.profile-settings :where(form) button {
+	border-color: var(--line);
+	width: 100%;
+	margin-block: 8px;
+	min-height: 36px;
+}
+.profile-actions {
+	display: flex;
+	justify-content: space-between;
+	margin-top: 4px;
+}
+.profile-actions .discard {
+	color: var(--danger);
+}
+.profile-settings small[role="status"]:not(:empty) {
+	margin-top: 8px;
+	color: var(--ink);
+}
+.range-fields {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 12px;
+}
+.range-fields button {
+	width: 100%;
+}
+.range-fields [aria-invalid="true"] {
+	border-color: var(--danger);
+}
+.range-track {
+	height: 4px;
+	background: var(--line);
+	margin: 8px 0 12px;
+	border-radius: 4px;
+}
+.range-track span {
+	display: block;
+	border-radius: inherit;
+	min-width: 1px;
+	height: 100%;
+	background: var(--accent);
+}
+.edit-hint {
+	margin: -4px 0 16px;
+}
+.edit-hint[role="status"] {
+	color: var(--danger);
+}
+.slow-options {
+	display: flex;
+	gap: 4px;
+	padding: 4px;
+	background: var(--bg);
+	border-radius: 10px;
+	overflow: visible;
+	margin: 16px 0;
+}
+.slow-options legend {
+	font-weight: 500;
+	padding: 0 0 8px;
+}
+.slow-options button {
+	flex: 1;
+}
+.slow-options [aria-pressed="true"] {
+	background: var(--panel);
+	border-color: var(--line);
+	color: var(--accent);
+	font-weight: 600;
+}
+.measurement {
+	padding: 16px 0;
+	border-block: 1px solid var(--line);
+	margin-block: 16px;
+	overflow-wrap: anywhere;
+}
+.measurement .preview-button {
+	margin-bottom: 8px;
+}
+.measurement b {
+	color: var(--ink);
+}
+.sleep-option {
+	flex: none;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 40px;
+	border-top: 1px solid var(--line);
+	padding: 8px 20px;
+	margin-top: 0;
+	color: var(--sub);
+	font-size: 13px;
+	font-weight: 400;
+	cursor: pointer;
+}
+.sleep-option input {
+	margin: 0;
+	width: 16px;
+	height: 16px;
+	accent-color: var(--accent);
+}
+.sleep-dialog {
+	background: var(--panel);
+	color: var(--ink);
+	width: min(360px, 92vw);
+	border: 1px solid var(--line);
+	padding: 20px;
+	border-radius: 12px;
+}
+.sleep-dialog::backdrop {
+	background: rgb(0 0 0 / 40%);
+}
+.sleep-dialog h2 {
+	padding: 0;
+}
+.sleep-dialog p {
+	margin-block: 8px 20px;
+}
+.live-frame {
+	position: absolute;
+	inset: 0;
+	z-index: 2;
+	margin: 0;
+	background: var(--bg);
+	display: grid;
+	grid-template-rows: minmax(0, 1fr) auto;
+	width: 100%;
+	padding: 16px;
+	gap: 12px;
+}
+.live-frame img {
+	width: 100%;
+	height: 100%;
+	object-fit: contain;
+}
+.live-frame figcaption {
+	display: flex;
+	align-items: baseline;
+	justify-content: center;
+	gap: 12px;
+	color: var(--ink);
+	font-weight: 500;
+	white-space: nowrap;
+}
+.live-frame figcaption span {
+	color: var(--sub);
+	font-size: 13px;
+	text-overflow: ellipsis;
+	overflow: hidden;
+}

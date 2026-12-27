@@ -1,10 +1,38 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { SubtitleTracks } from "./Video";
-import { videoModes, type Clip, type Job, type Plan } from "./videoPlan";
+import { resourceError } from "./resources";
+import {
+	durationLabel,
+	trimmed,
+	type Timeline,
+	videoModes,
+	type Clip,
+	type Job,
+	type Plan,
+} from "./videoPlan";
 import type { Translate } from "./Viewer";
 import type { Model } from "./Models";
 
+function EditSummary({ p, t }: { p: Timeline; t: Translate }) {
+	if (!trimmed(p) && (p.slow ?? 1) === 1) return null;
+	return (
+		<small>
+			{trimmed(p) && (
+				<>
+					{durationLabel((p.startMs ?? 0) / 1000)} –{" "}
+					{p.endMs == null ? t("End", "Son") : durationLabel(p.endMs / 1000)}
+				</>
+			)}
+			{(p.slow ?? 1) > 1 && (
+				<>
+					{trimmed(p) ? " · " : ""}
+					{p.slow}× {t("slow motion", "ağır çekim")}
+				</>
+			)}
+		</small>
+	);
+}
 function size(bytes: number, locale: string) {
 	const unit =
 		bytes >= 2 ** 30 ? 3 : bytes >= 2 ** 20 ? 2 : bytes >= 1024 ? 1 : 0;
@@ -56,6 +84,7 @@ export function SavedJobs({
 				return (
 					<fieldset key={j.id} aria-label={j.source} className="recover">
 						<b>{j.source}</b>
+						<EditSummary p={j} t={t} />
 						<small>
 							{j.model} · {j.frames.toLocaleString(locale)}{" "}
 							{t("frames", "kare")} · {size(j.bytes, locale)}
@@ -196,7 +225,7 @@ export function BudgetView({
 							"Cannot verify duration or space.",
 							"Süre veya alan doğrulanamadı.",
 						)}{" "}
-						{b.error}
+						{resourceError(b.error, locale === "tr-TR")}
 					</small>
 				) : (
 					<>
@@ -305,7 +334,9 @@ export function VideoQueue({
 								<span className="row-status">{labels[row.status]}</span> ·{" "}
 								{mode
 									? `${t(mode.en, mode.tr)} ${row.settings.scale}×`
-									: "RIFE"}{" "}
+									: row.settings.model === "deterministic"
+										? t("Trim", "Kırpma")
+										: "RIFE"}{" "}
 								·{" "}
 								{row.plan.target === null
 									? t("Original FPS", "Özgün FPS")
@@ -313,6 +344,7 @@ export function VideoQueue({
 										? "2× FPS"
 										: `${row.plan.target} FPS`}
 							</small>
+							<EditSummary p={row.plan} t={t} />
 							{row.excluded?.length && row.status !== "done" ? (
 								<SubtitleTracks
 									tracks={row.excluded}
